@@ -114,6 +114,8 @@ curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/proofkit/i
 
 Полные инструкции в [docs/fast.md](docs/fast.ru.md) и [docs/manual.md](docs/manual.ru.md).
 
+Нет своего сервера? [ProofKit](https://proofkit.org/?utm_source=github&utm_medium=readme&utm_campaign=olcrtc) держит серверы с этим движком и продаёт доступ к ним с оплатой за гигабайт.
+
 ## Документация
 
 - [about.md](docs/about.ru.md) - архитектура, провайдеры, транспорты, публичный API

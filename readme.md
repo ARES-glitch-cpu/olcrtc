@@ -129,6 +129,8 @@ If you already have the repo cloned, run `./install.sh` directly instead.
 
 Full instructions are in [docs/fast.md](docs/fast.md) and [docs/manual.md](docs/manual.md).
 
+No server of your own? [ProofKit](https://proofkit.org/?utm_source=github&utm_medium=readme&utm_campaign=olcrtc) runs this engine on its servers and sells access to them by the gigabyte.
+
 ## Documentation
 
 - [about.md](docs/about.md) - architecture, providers, transports, public API
