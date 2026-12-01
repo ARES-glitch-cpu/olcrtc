@@ -45,7 +45,8 @@ func TestDionRoomIsThePoolsJoinLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, err := lt.room(context.Background(), "dion"); err != nil || r != second {
+	r, err := lt.room(context.Background(), "dion")
+	if err != nil || r != second {
 		t.Fatalf("dion room = %q %v, want the pool entry of the run, as given", r, err)
 	}
 	lt.opts.DionRooms = nil
@@ -69,7 +70,8 @@ func TestDionIsALoadPairInTheDefaultWalk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"dion/vp8channel/cli/S0", "dion/vp8channel/mobile/S0"}
+	want := make([]string, 0, 8)
+	want = append(want, "dion/vp8channel/cli/S0", "dion/vp8channel/mobile/S0")
 	for _, id := range []string{"S1", "S2", "S3", "S4", "S5", "S7"} {
 		want = append(want, "dion/vp8channel/mobile/"+id)
 	}
