@@ -735,6 +735,9 @@ func TestValidateDionNeedsVP8Channel(t *testing.T) {
 		DNSServer: "8.8.8.8:53",
 	}
 	for _, tr := range []string{"datachannel", "videochannel", "seichannel"} {
+		if !slices.Contains(transport.Available(), tr) {
+			continue // not registered in this build (the lean flavour)
+		}
 		cfg.Transport = tr
 		if err := Validate(cfg); !errors.Is(err, ErrDionTransport) {
 			t.Fatalf("transport %s: err = %v, want ErrDionTransport", tr, err)
