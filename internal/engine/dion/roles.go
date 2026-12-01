@@ -20,6 +20,8 @@ import (
 )
 
 const (
+	// codecVP8 is how client_stat names the codec.
+	codecVP8 = "VP8"
 	// maxSlotRetries bounds how often a refused camera subscription is tried again.
 	maxSlotRetries = 5
 	statFPS        = 25
@@ -883,7 +885,7 @@ func (g *generation) reportStats() {
 func (g *generation) sendReport() {
 	g.s.stats.Add(1)
 	out := clientStatVideoOut{
-		Mid: g.sendMid, Codec: "VP8", IsEnabled: true, Framerate: statFPS, ScalabilityMode: "L1T1",
+		Mid: g.sendMid, Codec: codecVP8, IsEnabled: true, Framerate: statFPS, ScalabilityMode: "L1T1",
 		Resolution: clientStatResolution{Width: 1280, Height: 720},
 	}
 	var rep clientStatReport
@@ -900,7 +902,7 @@ func (g *generation) videoInStats() []clientStatVideoIn {
 	defer g.mu.Unlock()
 	in := func(mid int, session string) clientStatVideoIn {
 		return clientStatVideoIn{
-			Codec: "VP8", IsEnabled: true, Mid: mid, Framerate: statFPS, SessionID: session,
+			Codec: codecVP8, IsEnabled: true, Mid: mid, Framerate: statFPS, SessionID: session,
 			Resolution: clientStatResolution{Width: 1280, Height: 720},
 		}
 	}

@@ -111,7 +111,7 @@ type Session struct {
 // New builds a session from provider credentials: Token is the guest's access
 // token, Extra the call's event id and the API base.
 func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
-	if cfg.Extra["event_id"] == "" {
+	if cfg.Extra[keyEventID] == "" {
 		return nil, ErrNoEventID
 	}
 	s := &Session{cfg: cfg, closeCh: make(chan struct{}), past: map[string]bool{}}
@@ -132,7 +132,7 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 func (s *Session) adopt(creds engine.Credentials) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.token, s.eventID, s.api = creds.Token, creds.Extra["event_id"], creds.Extra["api"]
+	s.token, s.eventID, s.api = creds.Token, creds.Extra[keyEventID], creds.Extra["api"]
 	if s.api == "" {
 		s.api = defaultAPI
 	}

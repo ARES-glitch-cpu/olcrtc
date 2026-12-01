@@ -8,6 +8,15 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
+// DION's names for a line's kind and direction in the offer's layout.
+const (
+	ctypeVideo         = "Video"
+	ctypeAudio         = "Audio"
+	ctypeScreenSharing = "ScreenSharing"
+	dirSendOnly        = "SendOnly"
+	dirRecvOnly        = "RecvOnly"
+)
+
 // Mids of the lines the engine puts its own tracks and receives on.
 const (
 	cameraSendMid = 12 // the client publishes here
@@ -33,18 +42,18 @@ type linePlan struct {
 //
 //nolint:gochecknoglobals // constant layout, read only
 var layout = func() []linePlan {
-	recvVideo := linePlan{webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverDirectionRecvonly, "Video"}
+	recvVideo := linePlan{webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverDirectionRecvonly, ctypeVideo}
 	l := make([]linePlan, 0, 17)
 	for range 9 {
 		l = append(l, recvVideo)
 	}
 	return append(l,
-		linePlan{webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverDirectionRecvonly, "Audio"},              // 9
-		linePlan{webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverDirectionSendonly, "Audio"},              // 10
+		linePlan{webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverDirectionRecvonly, ctypeAudio},           // 9
+		linePlan{webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverDirectionSendonly, ctypeAudio},           // 10
 		linePlan{webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverDirectionSendonly, "AudioScreenSharing"}, // 11
-		linePlan{webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverDirectionSendonly, "Video"},              // 12
-		linePlan{webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverDirectionSendonly, "ScreenSharing"},      // 13
-		linePlan{webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverDirectionRecvonly, "ScreenSharing"},      // 14
+		linePlan{webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverDirectionSendonly, ctypeVideo},           // 12
+		linePlan{webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverDirectionSendonly, ctypeScreenSharing},   // 13
+		linePlan{webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverDirectionRecvonly, ctypeScreenSharing},   // 14
 		recvVideo, // 15
 		linePlan{webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverDirectionRecvonly, "Padding"}, // 16
 	)
@@ -122,9 +131,9 @@ func (p *peer) descriptors() ([]transceiverDesc, error) {
 func directionToDion(d webrtc.RTPTransceiverDirection) string {
 	switch d {
 	case webrtc.RTPTransceiverDirectionSendonly:
-		return "SendOnly"
+		return dirSendOnly
 	case webrtc.RTPTransceiverDirectionRecvonly:
-		return "RecvOnly"
+		return dirRecvOnly
 	case webrtc.RTPTransceiverDirectionSendrecv:
 		return "SendRecv"
 	case webrtc.RTPTransceiverDirectionInactive:

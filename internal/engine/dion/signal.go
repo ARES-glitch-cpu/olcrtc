@@ -55,6 +55,19 @@ const (
 
 	productVersion      = "6.14.0"
 	subscriptionVersion = "2.0"
+	// jsonRPCVersion is the "jsonrpc" member of every frame: the JSON-RPC 2.0 version,
+	// not the subscription version above.
+	jsonRPCVersion = "2.0"
+
+	// Keys of the request params.
+	keySessionID     = "session_id"
+	keyEventID       = "event_id"
+	keyMethod        = "method"
+	keyParams        = "params"
+	keyUserID        = "user_id"
+	keyUsername      = "username"
+	keyJSONRPC       = "jsonrpc"
+	keyTransceiverID = "transceiver_id"
 
 	readIdle       = 60 * time.Second
 	eventsBuffer   = 64
@@ -364,7 +377,7 @@ func decodeSpeakers(params json.RawMessage) sigEvent {
 
 func (s *signal) send(method string, params any) error {
 	raw, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "method": method, "params": params,
+		keyJSONRPC: jsonRPCVersion, keyMethod: method, keyParams: params,
 	})
 	if err != nil {
 		return fmt.Errorf("dion: marshal %s: %w", method, err)
@@ -391,7 +404,7 @@ func (s *signal) sendZip(method string, v any) error {
 
 func (s *signal) subscribe(eventID, sessionID string) error {
 	return s.send(methodSubscribe, map[string]any{
-		"event_id":             eventID,
+		keyEventID:             eventID,
 		"conf_user_session_id": sessionID,
 		"main_user_session_id": nil,
 		"product_version":      productVersion,
@@ -433,13 +446,13 @@ func (s *signal) camOn() error { return s.send(methodCamState, map[string]any{"s
 
 func (s *signal) getVideoFrom(sessionID, userID, name, mid string) error {
 	return s.send(methodGetVideo, map[string]any{
-		"session_id": sessionID, "transceiver_id": mid, "user_id": userID, "username": name,
+		keySessionID: sessionID, keyTransceiverID: mid, keyUserID: userID, keyUsername: name,
 	})
 }
 
 func (s *signal) getScreenShareFrom(sessionID, userID, mid string) error {
 	return s.send(methodGetScreen, map[string]any{
-		"session_id": sessionID, "transceiver_id": mid, "user_id": userID,
+		keySessionID: sessionID, keyTransceiverID: mid, keyUserID: userID,
 	})
 }
 
