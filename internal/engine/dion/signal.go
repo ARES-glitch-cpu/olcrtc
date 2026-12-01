@@ -183,8 +183,6 @@ type signal struct {
 
 // dialSignal opens the socket with the web client's identity and waits for the
 // connected notice. A nil dialer gets the protected default.
-//
-//nolint:unparam // the engine session passes its protected dialer
 func dialSignal(ctx context.Context, wssURL string, d *websocket.Dialer) (*signal, error) {
 	if !strings.Contains(wssURL, "socket_version=") {
 		sep := "&"
@@ -381,11 +379,11 @@ func (s *signal) subscribe(eventID, sessionID string) error {
 	})
 }
 
-func (s *signal) sendOffer(envelope string, transceivers []transceiverDesc) error {
+func (s *signal) sendOffer(envelope string, transceivers []transceiverDesc, channels []dataChannelDesc) error {
 	return s.send(methodSDPOffer, sdpOfferParams{
 		NoiseSuppressionState: true,
 		ScreenSharingQuality:  "default",
-		Datachannels:          []dataChannelDesc{},
+		Datachannels:          channels,
 		Transceivers:          transceivers,
 		Offer:                 envelope,
 	})

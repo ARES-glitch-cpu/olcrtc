@@ -260,7 +260,9 @@ func TestRequestsAreJSONRPC(t *testing.T) {
 		do     func() error
 	}{
 		{methodSubscribe, func() error { return s.subscribe("ev", "se") }},
-		{methodSDPOffer, func() error { return s.sendOffer("env", []transceiverDesc{{TransceiverID: "0"}}) }},
+		{methodSDPOffer, func() error {
+			return s.sendOffer("env", []transceiverDesc{{TransceiverID: "0"}}, []dataChannelDesc{{ID: 0, Label: "vad"}})
+		}},
 		{methodCandidates, func() error {
 			return s.sendCandidates([]iceCandidate{{Candidate: "candidate:1", SDPMid: &mid}})
 		}},

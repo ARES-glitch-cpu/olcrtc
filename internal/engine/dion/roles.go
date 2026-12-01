@@ -1,0 +1,737 @@
+// Portions adapted from kulikov0/whitelist-bypass (MIT), relay/dion.
+
+package dion
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+
+	"github.com/openlibrecommunity/olcrtc/internal/engine"
+	"github.com/openlibrecommunity/olcrtc/internal/logger"
+)
+
+const (
+	// maxSlotRetries bounds how often a refused camera subscription is tried again.
+	maxSlotRetries = 5
+	statFPS        = 25
+)
+
+// guestEntry is a participant the call announced.
+type guestEntry struct {
+	sessionID, userID, name string
+}
+
+// generation is everything one join owns, so tearing it down takes the whole
+// attempt and nothing crosses attempts.
+type generation struct {
+	s         *Session
+	sig       *signal
+	sessionID string
+	sendMid   int
+	server    bool
+	// The cadences, read once so a join never sees them change under it.
+	speakersDelay, statDelay, statPeriod, retry time.Duration
+
+	ctx    context.Context //nolint:containedctx // the join's lifetime, ended by teardown
+	cancel context.CancelFunc
+
+	mu sync.Mutex
+	pc *webrtc.PeerConnection
+	// ready is set once ICE connected and the role's first actions ran.
+	ready bool
+
+	// server: the participants in the order they joined and the camera slot
+	// each holds.
+	order    []string
+	guests   map[string]guestEntry
+	slotOf   map[string]int
+	warned   map[string]bool
+	failures map[string]int
+
+	// client: the screen share asked for and whether DION confirmed it.
+	sharer     guestEntry
+	screenOK   bool
+	retryTimer *time.Timer
+
+	joined chan youJoined
+	answer chan sdpAnswer
+
+	connected     chan struct{}
+	connectedOnce sync.Once
+	failed        chan struct{}
+	failedOnce    sync.Once
+	done          chan struct{}
+	doneOnce      sync.Once
+	lostOnce      sync.Once
+}
+
+func newGeneration(s *Session, sig *signal, sessionID string) *generation {
+	g := &generation{
+		s: s, sig: sig, sessionID: sessionID,
+		server:        s.cfg.ServerSide,
+		speakersDelay: speakersAfterICE, statDelay: statFirst, statPeriod: statEvery, retry: screenRetry,
+		sendMid: cameraSendMid,
+		guests:  map[string]guestEntry{}, slotOf: map[string]int{},
+		warned: map[string]bool{}, failures: map[string]int{},
+		joined: make(chan youJoined, 1), answer: make(chan sdpAnswer, 1),
+		connected: make(chan struct{}), failed: make(chan struct{}), done: make(chan struct{}),
+	}
+	if g.server {
+		g.sendMid = screenSendMid
+	}
+	g.ctx, g.cancel = context.WithCancel(context.Background())
+	return g
+}
+
+func (g *generation) isDone() bool {
+	select {
+	case <-g.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (g *generation) wasConnected() bool {
+	select {
+	case <-g.connected:
+		return true
+	default:
+		return false
+	}
+}
+
+func (g *generation) connectedNow() bool {
+	if g.isDone() {
+		return false
+	}
+	g.mu.Lock()
+	pc := g.pc
+	g.mu.Unlock()
+	return pc != nil && pc.ConnectionState() == webrtc.PeerConnectionStateConnected
+}
+
+func (g *generation) teardown() {
+	g.doneOnce.Do(func() { close(g.done) })
+	g.cancel()
+	g.mu.Lock()
+	pc := g.pc
+	if g.retryTimer != nil {
+		g.retryTimer.Stop()
+	}
+	g.mu.Unlock()
+	_ = g.sig.close()
+	if pc != nil {
+		_ = pc.Close()
+	}
+}
+
+// lose reports that this join is over: Connect hears it if the join never got
+// as far as connecting, the supervisor if it did.
+func (g *generation) lose(reason string) {
+	g.lostOnce.Do(func() {
+		if g.isDone() {
+			return
+		}
+		logger.Infof("dion: join lost: %s", reason)
+		if !g.wasConnected() {
+			g.failedOnce.Do(func() { close(g.failed) })
+			return
+		}
+		g.s.reconnectAttempt(g)
+	})
+}
+
+// run reads the signalling socket's events until it ends.
+func (g *generation) run() {
+	for ev := range g.sig.events() {
+		switch e := ev.(type) {
+		case youJoined:
+			select {
+			case g.joined <- e:
+			default:
+			}
+		case sdpAnswer:
+			select {
+			case g.answer <- e:
+			default:
+			}
+		case speakerJoined:
+			g.onSpeakerJoined(e)
+		case speakerLeft:
+			g.onSpeakerLeft(e)
+		case speakers:
+			g.onSpeakers(e)
+		case subscribeResult:
+			g.onSubscribeResult(e)
+		case kicked:
+			g.lose("the call was ended (you_kicked)")
+		case closed:
+			g.lose(fmt.Sprintf("signalling socket closed: %v", e.err))
+		}
+	}
+}
+
+// join runs the sequence after the socket is up.
+func (g *generation) join(ctx context.Context, eventID string) error {
+	if err := g.sig.subscribe(eventID, g.sessionID); err != nil {
+		return err
+	}
+	var yj youJoined
+	if err := wait(ctx, g, joinWait, g.joined, &yj); err != nil {
+		return waitError(err, ErrNoYouJoined)
+	}
+	logger.Debugf("dion: you_joined, %d ice servers", len(yj.ICE))
+
+	api, err := g.s.newAPI()
+	if err != nil {
+		return err
+	}
+	servers := make([]webrtc.ICEServer, 0, len(yj.ICE))
+	for _, srv := range yj.ICE {
+		servers = append(servers, webrtc.ICEServer{URLs: srv.URLs, Username: srv.Username, Credential: srv.Credential})
+	}
+	p, err := buildPeer(api, engine.NormaliseICEServers(servers))
+	if err != nil {
+		return err
+	}
+	g.mu.Lock()
+	g.pc = p.pc
+	g.mu.Unlock()
+	if g.isDone() {
+		return ErrSessionClosed
+	}
+
+	err = g.attachTrack(p)
+	if err != nil {
+		return err
+	}
+	g.watch(p.pc)
+	pending := &candidates{g: g}
+	p.pc.OnICECandidate(pending.add)
+
+	envelope, descs, err := p.createOffer()
+	if err != nil {
+		return err
+	}
+	if err := g.sig.sendOffer(envelope, descs, dataChannels); err != nil {
+		return err
+	}
+	var ans sdpAnswer
+	if err := wait(ctx, g, answerWait, g.answer, &ans); err != nil {
+		return waitError(err, ErrNoAnswer)
+	}
+	if err := p.applyAnswer(ans.SDP); err != nil {
+		return err
+	}
+	pending.open()
+
+	if err := g.awaitConnected(ctx); err != nil {
+		return err
+	}
+	g.becomeReady()
+	return nil
+}
+
+// wait takes one value from ch, or says why none came.
+func wait[T any](ctx context.Context, g *generation, d time.Duration, ch <-chan T, out *T) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case v := <-ch:
+		*out = v
+		return nil
+	case <-g.failed:
+		return errFailed
+	case <-g.done:
+		return ErrSessionClosed
+	case <-ctx.Done():
+		return fmt.Errorf("dion: wait: %w", ctx.Err())
+	case <-timer.C:
+		return errTimedOut
+	}
+}
+
+var (
+	errFailed   = errors.New("join lost")
+	errTimedOut = errors.New("timed out")
+)
+
+func waitError(err, timeout error) error {
+	switch {
+	case errors.Is(err, errTimedOut):
+		return timeout
+	case errors.Is(err, errFailed):
+		return fmt.Errorf("%w: the call ended the join", timeout)
+	}
+	return err
+}
+
+func (g *generation) awaitConnected(ctx context.Context) error {
+	timer := time.NewTimer(iceWait)
+	defer timer.Stop()
+	select {
+	case <-g.connected:
+		return nil
+	case <-g.failed:
+		return ErrConnectFailed
+	case <-g.done:
+		return ErrSessionClosed
+	case <-ctx.Done():
+		return fmt.Errorf("dion: connect wait: %w", ctx.Err())
+	case <-timer.C:
+		return ErrConnectTimeout
+	}
+}
+
+// attachTrack puts the engine's track on the send line of this side's role.
+func (g *generation) attachTrack(p *peer) error {
+	var track webrtc.TrackLocal
+	g.s.video.RangeVideoTracks(func(t webrtc.TrackLocal, _ bool) {
+		if track == nil {
+			track = t
+		}
+	})
+	if track == nil {
+		return ErrNoVideoTrack
+	}
+	sender := p.transceivers[g.sendMid].Sender()
+	if sender == nil {
+		return fmt.Errorf("%w: mid %d", ErrNoSender, g.sendMid)
+	}
+	if err := sender.ReplaceTrack(track); err != nil {
+		return fmt.Errorf("dion: publish on mid %d: %w", g.sendMid, err)
+	}
+	go g.s.readRTCP(sender)
+	return nil
+}
+
+// watch wires the peer connection's tracks and states to the session.
+func (g *generation) watch(pc *webrtc.PeerConnection) {
+	pc.OnTrack(func(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
+		logger.Debugf("dion: remote track kind=%s codec=%s", track.Kind(), track.Codec().MimeType)
+		handler := g.s.video.VideoTrackHandler()
+		if handler != nil && track.Kind() == webrtc.RTPCodecTypeVideo &&
+			strings.EqualFold(track.Codec().MimeType, webrtc.MimeTypeVP8) {
+			handler(track, receiver)
+			return
+		}
+		go drain(track)
+	})
+	pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+		logger.Debugf("dion: ice %s", state)
+		switch state {
+		case webrtc.ICEConnectionStateConnected, webrtc.ICEConnectionStateCompleted:
+			g.connectedOnce.Do(func() { close(g.connected) })
+		case webrtc.ICEConnectionStateFailed:
+			g.lose("ICE failed")
+		case webrtc.ICEConnectionStateNew, webrtc.ICEConnectionStateChecking,
+			webrtc.ICEConnectionStateDisconnected, webrtc.ICEConnectionStateClosed,
+			webrtc.ICEConnectionStateUnknown:
+		}
+	})
+	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		logger.Debugf("dion: peer connection %s", state)
+		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
+			g.lose("peer connection " + state.String())
+		}
+	})
+}
+
+// candidates holds local candidates back until the answer is applied, then
+// trickles every one to the call.
+type candidates struct {
+	g       *generation
+	mu      sync.Mutex
+	pending []iceCandidate
+	opened  bool
+}
+
+func (c *candidates) add(cand *webrtc.ICECandidate) {
+	if cand == nil {
+		return
+	}
+	init := cand.ToJSON()
+	ic := iceCandidate{Candidate: init.Candidate, SDPMid: init.SDPMid, SDPMLineIndex: init.SDPMLineIndex}
+	if init.UsernameFragment != nil {
+		ic.UsernameFragment = *init.UsernameFragment
+	}
+	c.mu.Lock()
+	if !c.opened {
+		c.pending = append(c.pending, ic)
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+	c.send([]iceCandidate{ic})
+}
+
+func (c *candidates) open() {
+	c.mu.Lock()
+	c.opened = true
+	batch := c.pending
+	c.pending = nil
+	c.mu.Unlock()
+	if len(batch) > 0 {
+		c.send(batch)
+	}
+}
+
+func (c *candidates) send(batch []iceCandidate) {
+	if err := c.g.sig.sendCandidates(batch); err != nil {
+		logger.Debugf("dion: send candidates: %v", err)
+	}
+}
+
+// becomeReady runs once ICE has connected: the role's first moves, the
+// speakers query and the stats.
+func (g *generation) becomeReady() {
+	if g.server {
+		// The call shows a screen share only once the sharer says so.
+		g.try("screensharing_switch_on", g.sig.screenShareOn)
+		g.try("screensharing_quality_change", func() error { return g.sig.screenShareQuality("good") })
+	} else {
+		g.try("cam_state_change", g.sig.camOn)
+	}
+	g.mu.Lock()
+	g.ready = true
+	g.mu.Unlock()
+	if g.server {
+		g.placeGuests()
+	}
+	go g.afterICE()
+	go g.reportStats()
+}
+
+func (g *generation) try(what string, fn func() error) {
+	if err := fn(); err != nil {
+		logger.Debugf("dion: %s: %v", what, err)
+	}
+}
+
+func (g *generation) alive() bool { return g.ctx.Err() == nil }
+
+// afterICE asks who is in the call once the media has had a moment to come up:
+// DION answers a speakers query sent earlier with nothing.
+func (g *generation) afterICE() {
+	select {
+	case <-g.ctx.Done():
+		return
+	case <-time.After(g.speakersDelay):
+	}
+	g.try("speakers state", g.sig.speakersState)
+}
+
+func (g *generation) isMe(id string) bool { return id == "" || id == g.sessionID }
+
+func (g *generation) isReady() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.ready
+}
+
+// --- events -----------------------------------------------------------
+
+func (g *generation) onSpeakerJoined(e speakerJoined) {
+	if g.isMe(e.SessionID) {
+		return
+	}
+	if g.server {
+		g.addGuest(guestEntry{sessionID: e.SessionID, userID: e.UserID, name: e.Name})
+		g.placeGuests()
+		return
+	}
+	if g.isReady() {
+		g.try("speakers state", g.sig.speakersState)
+	}
+}
+
+func (g *generation) onSpeakerLeft(e speakerLeft) {
+	if g.server {
+		g.mu.Lock()
+		delete(g.guests, e.SessionID)
+		delete(g.slotOf, e.SessionID)
+		delete(g.warned, e.SessionID)
+		delete(g.failures, e.SessionID)
+		for i, id := range g.order {
+			if id == e.SessionID {
+				g.order = append(g.order[:i], g.order[i+1:]...)
+				break
+			}
+		}
+		g.mu.Unlock()
+		g.placeGuests()
+		return
+	}
+	g.mu.Lock()
+	if g.sharer.sessionID == e.SessionID {
+		g.clearSharerLocked()
+	}
+	ready := g.ready
+	g.mu.Unlock()
+	if ready {
+		g.try("speakers state", g.sig.speakersState)
+	}
+}
+
+func (g *generation) onSpeakers(e speakers) {
+	if g.server {
+		for _, sp := range e.List {
+			if !g.isMe(sp.SessionID) {
+				g.addGuest(guestEntry{sessionID: sp.SessionID, userID: sp.UserID, name: sp.Name})
+			}
+		}
+		g.placeGuests()
+		return
+	}
+	if e.Sharer == nil || g.isMe(e.Sharer.SessionID) {
+		return
+	}
+	g.mu.Lock()
+	if !g.ready || g.sharer.sessionID == e.Sharer.SessionID {
+		g.mu.Unlock()
+		return
+	}
+	g.clearSharerLocked()
+	g.sharer = guestEntry{sessionID: e.Sharer.SessionID, userID: e.Sharer.UserID, name: e.Sharer.Name}
+	sh := g.sharer
+	g.mu.Unlock()
+	g.askScreenShare(sh)
+}
+
+func (g *generation) onSubscribeResult(r subscribeResult) {
+	if r.RPC == methodScreenRsp && !g.server {
+		g.onScreenResult(r)
+		return
+	}
+	if r.RPC == methodVideoRsp && g.server && r.Code != 0 {
+		g.onCameraRefused(r)
+	}
+}
+
+// --- server: cameras ------------------------------------------------------
+
+func (g *generation) addGuest(e guestEntry) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, ok := g.guests[e.sessionID]; !ok {
+		g.order = append(g.order, e.sessionID)
+	}
+	g.guests[e.sessionID] = e
+}
+
+func (g *generation) freeSlotLocked() (int, bool) {
+	taken := make(map[int]bool, len(g.slotOf))
+	for _, m := range g.slotOf {
+		taken[m] = true
+	}
+	for _, m := range slotMids {
+		if !taken[m] {
+			return m, true
+		}
+	}
+	return 0, false
+}
+
+// placeGuests gives every guest without a slot the next free camera slot and
+// asks the call for its video there.
+func (g *generation) placeGuests() {
+	type ask struct {
+		e   guestEntry
+		mid int
+	}
+	var asks []ask
+	g.mu.Lock()
+	if !g.ready {
+		g.mu.Unlock()
+		return
+	}
+	for _, id := range g.order {
+		if _, has := g.slotOf[id]; has {
+			continue
+		}
+		mid, ok := g.freeSlotLocked()
+		if !ok {
+			if !g.warned[id] {
+				g.warned[id] = true
+				logger.Infof("dion: no camera slot for peer %s", id)
+			}
+			continue
+		}
+		g.slotOf[id] = mid
+		asks = append(asks, ask{g.guests[id], mid})
+	}
+	g.mu.Unlock()
+	for _, a := range asks {
+		if err := g.sig.getVideoFrom(a.e.sessionID, a.e.userID, a.e.name, strconv.Itoa(a.mid)); err != nil {
+			logger.Debugf("dion: get video from %s: %v", a.e.sessionID, err)
+			g.mu.Lock()
+			delete(g.slotOf, a.e.sessionID)
+			g.mu.Unlock()
+		}
+	}
+}
+
+// onCameraRefused frees the slot of a subscription the call refused and tries
+// that guest again shortly, a bounded number of times.
+func (g *generation) onCameraRefused(r subscribeResult) {
+	g.mu.Lock()
+	if _, has := g.slotOf[r.SessionID]; !has {
+		g.mu.Unlock()
+		return
+	}
+	delete(g.slotOf, r.SessionID)
+	g.failures[r.SessionID]++
+	again := g.failures[r.SessionID] <= maxSlotRetries
+	g.mu.Unlock()
+	logger.Debugf("dion: camera of %s refused (%d)", r.SessionID, r.Code)
+	if again {
+		time.AfterFunc(g.retry, func() {
+			if g.alive() {
+				g.placeGuests()
+			}
+		})
+	}
+}
+
+// --- client: the screen share ----------------------------------------------
+
+func (g *generation) clearSharerLocked() {
+	g.sharer = guestEntry{}
+	g.screenOK = false
+	if g.retryTimer != nil {
+		g.retryTimer.Stop()
+		g.retryTimer = nil
+	}
+}
+
+func (g *generation) askScreenShare(sh guestEntry) {
+	if err := g.sig.getScreenShareFrom(sh.sessionID, sh.userID, strconv.Itoa(screenRecvMid)); err != nil {
+		logger.Debugf("dion: get screen share from %s: %v", sh.sessionID, err)
+	}
+}
+
+func (g *generation) onScreenResult(r subscribeResult) {
+	g.mu.Lock()
+	sh := g.sharer
+	if sh.sessionID == "" || (r.SessionID != "" && r.SessionID != sh.sessionID) {
+		g.mu.Unlock()
+		return
+	}
+	if r.Code == 0 {
+		g.screenOK = true
+		if g.retryTimer != nil {
+			g.retryTimer.Stop()
+			g.retryTimer = nil
+		}
+		g.mu.Unlock()
+		return
+	}
+	// 105: the server has not switched its screen share on yet.
+	if r.Code != screenNotOn {
+		g.mu.Unlock()
+		logger.Debugf("dion: screen share of %s refused (%d)", sh.sessionID, r.Code)
+		return
+	}
+	if g.retryTimer != nil {
+		g.retryTimer.Stop()
+	}
+	g.retryTimer = time.AfterFunc(g.retry, func() {
+		g.mu.Lock()
+		again := g.sharer.sessionID == sh.sessionID && !g.screenOK && g.alive()
+		g.mu.Unlock()
+		if again {
+			g.askScreenShare(sh)
+		}
+	})
+	g.mu.Unlock()
+	g.try("speakers state", g.sig.speakersState)
+}
+
+// screenNotOn is DION's code for "Screen sharing not switched on".
+const screenNotOn = 105
+
+// --- stats ----------------------------------------------------------------
+
+// reportStats is the web client's stats: a pc_ice_stat shortly after ICE, a
+// client_stat every few seconds until the join ends.
+func (g *generation) reportStats() {
+	select {
+	case <-g.ctx.Done():
+		return
+	case <-time.After(g.statDelay):
+	}
+	g.try("pc_ice_stat", g.sig.pcIceStat)
+	g.sendReport()
+	tick := time.NewTicker(g.statPeriod)
+	defer tick.Stop()
+	for {
+		select {
+		case <-g.ctx.Done():
+			return
+		case <-tick.C:
+			g.sendReport()
+			g.askForSharer()
+		}
+	}
+}
+
+// askForSharer asks the call who is sharing while the client has no screen
+// share: the server may have switched it on after the last answer.
+func (g *generation) askForSharer() {
+	if g.server {
+		return
+	}
+	g.mu.Lock()
+	none := g.sharer.sessionID == ""
+	g.mu.Unlock()
+	if none {
+		g.try("speakers state", g.sig.speakersState)
+	}
+}
+
+func (g *generation) sendReport() {
+	g.s.stats.Add(1)
+	out := clientStatVideoOut{
+		Mid: g.sendMid, Codec: "VP8", IsEnabled: true, Framerate: statFPS, ScalabilityMode: "L1T1",
+		Resolution: clientStatResolution{Width: 1280, Height: 720},
+	}
+	var rep clientStatReport
+	rep.ReportTimeUnixMS = time.Now().UnixMilli()
+	rep.Audio.In = clientStatAudioIn{Codec: "opus", IsEnabled: true, Mid: audioRecvMid}
+	rep.Video.In = g.videoInStats()
+	rep.Video.Out = out
+	rep.Video.OutV2 = []clientStatVideoOut{out}
+	g.try("client_stat", func() error { return g.sig.clientStat(rep) })
+}
+
+func (g *generation) videoInStats() []clientStatVideoIn {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	in := func(mid int, session string) clientStatVideoIn {
+		return clientStatVideoIn{
+			Codec: "VP8", IsEnabled: true, Mid: mid, Framerate: statFPS, SessionID: session,
+			Resolution: clientStatResolution{Width: 1280, Height: 720},
+		}
+	}
+	out := []clientStatVideoIn{}
+	if g.server {
+		for _, id := range g.order {
+			if mid, ok := g.slotOf[id]; ok {
+				out = append(out, in(mid, id))
+			}
+		}
+		return out
+	}
+	if g.screenOK {
+		out = append(out, in(screenRecvMid, g.sharer.sessionID))
+	}
+	return out
+}
