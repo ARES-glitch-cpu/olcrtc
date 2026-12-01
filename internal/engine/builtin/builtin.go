@@ -58,6 +58,8 @@ type Config struct {
 	ProxyAddr           string
 	ProxyPort           int
 	RequireTargetedPeer bool
+	// ServerSide is true when the transport serves many peers.
+	ServerSide bool
 	// Engine, URL, Token are honoured only for the "none" provider (direct
 	// engine access); other providers derive them from their auth flow.
 	Engine string
@@ -181,6 +183,7 @@ func engineConfig(
 		ProxyAddr:           cfg.ProxyAddr,
 		ProxyPort:           cfg.ProxyPort,
 		RequireTargetedPeer: cfg.RequireTargetedPeer,
+		ServerSide:          cfg.ServerSide,
 		Refresh:             refresh,
 	}
 }

@@ -260,6 +260,10 @@ type Config struct {
 	// so they can accept initial broadcast CLIENT_HELLO frames.
 	RequireTargetedPeer bool
 
+	// ServerSide tells the engine it serves many peers. A transport that
+	// clears OnPeerData before opening the engine sets it first.
+	ServerSide bool
+
 	// DefaultICE is the ICE mode this side asks for where the room link carries
 	// no hint (roomhint): the client side TCP, a server nothing. ai-generated.
 	DefaultICE string
@@ -290,6 +294,7 @@ func (c Config) EngineConfig() enginebuiltin.Config {
 		ProxyAddr:           c.ProxyAddr,
 		ProxyPort:           c.ProxyPort,
 		RequireTargetedPeer: c.RequireTargetedPeer,
+		ServerSide:          c.ServerSide,
 		Engine:              c.Engine,
 		URL:                 c.URL,
 		Token:               c.Token,
