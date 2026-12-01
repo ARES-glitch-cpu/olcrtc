@@ -96,7 +96,7 @@ The same name is used in Go configs, logs, flags and tests: `Provider` in Go and
 | `salutejazz` | `internal/engine/salutejazz` | Sber's JSON connector (LiveKit-as-JSON over pion), data over the publisher PeerConnection |
 | `vkcalls` | `internal/engine/vkcalls` | VK Calls SERVER topology: signaling WebSocket, one bundled PeerConnection with a browser-shaped answer, media over its single video layer |
 | `mtslink` | `internal/engine/mtslink` | MTS Link's SFU: one SDP exchange over HTTP, one PeerConnection - a published VP9 track and nine receive slots the SFU fills with the room's publishers; answers the SFU's keyframe requests |
-| `dion` | `internal/engine/dion` | DION's own signalling WebSocket and one PeerConnection: the server publishes its VP8 stream as a screen share, a client as a camera; rejoins at once when DION ends the call (about every 90 minutes) |
+| `dion` | `internal/engine/dion` | DION's own signalling WebSocket and one PeerConnection: the server publishes its VP8 stream as a screen share, a client as a camera; rejoins at once when DION ends the call (about every 90 minutes, sometimes sooner) |
 
 `internal/engine/builtin` binds `auth.provider` to the proper engine. There is no separate `internal/provider` package in the current project.
 

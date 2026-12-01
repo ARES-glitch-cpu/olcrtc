@@ -60,8 +60,9 @@ Other permissive terms:
 
 Adapted code:
   github.com/kulikov0/whitelist-bypass (MIT) - the DION signalling frames, the
-  offer layout and the call sequence in internal/engine/dion/ are adapted from
-  its relay/dion. Its licence:
+  offer layout and the call sequence in internal/engine/dion/, and the endpoints
+  and request headers in internal/auth/dion/, are adapted from its relay/dion.
+  Its licence:
 
     MIT License
 

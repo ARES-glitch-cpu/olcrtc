@@ -97,7 +97,7 @@ olcrtc client.yaml
 | `salutejazz` | `internal/engine/salutejazz` | JSON-коннектор Сбера (LiveKit-as-JSON поверх pion), данные через publisher PeerConnection |
 | `vkcalls` | `internal/engine/vkcalls` | SERVER-топология VK Calls: сигнальный WebSocket, один собранный PeerConnection с браузерной формой answer, медиа через единственный видеослой |
 | `mtslink` | `internal/engine/mtslink` | SFU MTS Link: один обмен SDP по HTTP, один PeerConnection - публикуемый трек VP9 и девять приёмных слотов, которые SFU заполняет издателями комнаты; отвечает на запросы ключевого кадра от SFU |
-| `dion` | `internal/engine/dion` | собственный сигнальный WebSocket DION и один PeerConnection: сервер публикует свой поток VP8 как показ экрана, клиент - как камеру; входит заново сразу, когда DION обрывает звонок (примерно раз в 90 минут) |
+| `dion` | `internal/engine/dion` | собственный сигнальный WebSocket DION и один PeerConnection: сервер публикует свой поток VP8 как показ экрана, клиент - как камеру; входит заново сразу, когда DION обрывает звонок (примерно раз в 90 минут, иногда раньше) |
 
 `internal/engine/builtin` связывает `auth.provider` с нужным engine. Отдельного пакета `internal/provider` в текущем проекте нет.
 
