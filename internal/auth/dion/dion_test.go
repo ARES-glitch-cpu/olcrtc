@@ -148,3 +148,17 @@ func TestIssueNoRoom(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A transport failure is a *url.Error that names the request URL, which holds
+// the room's slug: it must not reach the logs.
+func TestIssueTransportErrorHoldsNoSlug(t *testing.T) {
+	_, srv := setup(t)
+	srv.Close()
+	_, err := issue(srv, "x")
+	if err == nil {
+		t.Fatal("issue against a closed API succeeded")
+	}
+	if strings.Contains(err.Error(), testSlug) || strings.Contains(err.Error(), "/events/slug/") {
+		t.Fatalf("error holds the request URL: %v", err)
+	}
+}

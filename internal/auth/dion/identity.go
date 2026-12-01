@@ -1,3 +1,5 @@
+// Portions adapted from kulikov0/whitelist-bypass (MIT), relay/dion.
+
 package dion
 
 import (

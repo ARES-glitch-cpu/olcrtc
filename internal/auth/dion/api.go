@@ -1,3 +1,5 @@
+// Portions adapted from kulikov0/whitelist-bypass (MIT), relay/dion.
+
 package dion
 
 import (
@@ -58,7 +60,7 @@ func call(ctx context.Context, client *http.Client, method, target string, body,
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("do request: %w", err)
+		return fmt.Errorf("do request: %w", redactURL(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -98,4 +100,14 @@ func registerGuest(ctx context.Context, client *http.Client, api, eventID, name 
 		return "", fmt.Errorf("register: no access token: %w", ErrAPI)
 	}
 	return g.AccessToken, nil
+}
+
+// redactURL drops the request URL a *url.Error carries: the lookup's holds the
+// room's slug.
+func redactURL(err error) error {
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		return fmt.Errorf("%s: %w", uerr.Op, uerr.Err)
+	}
+	return err
 }
