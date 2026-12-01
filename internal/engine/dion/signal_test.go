@@ -325,7 +325,7 @@ func TestSocketCloseReturnsWhileSendIsBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent := make(chan error, 1)
-	go func() { sent <- s.send("client:test", strings.Repeat("x", 64<<20)) }()
+	go func() { sent <- s.send("client:test", strings.Repeat("x", 32<<20)) }()
 	time.Sleep(300 * time.Millisecond) // let the write fill the socket buffers and block
 	done := make(chan struct{})
 	go func() { _ = s.close(); close(done) }()
@@ -339,7 +339,11 @@ func TestSocketCloseReturnsWhileSendIsBlocked(t *testing.T) {
 		if err == nil {
 			t.Fatal("blocked send reported success")
 		}
-	case <-time.After(2 * time.Second):
+	// Marshalling the payload runs before the write and takes seconds on a
+	// loaded, race-instrumented runner (3.7 s measured for 64 MiB under three
+	// busy loops on one CPU); close releases the write itself within 300 ms.
+	// The bound stays under writeWait, so only close can meet it.
+	case <-time.After(writeWait - 2*time.Second):
 		t.Fatal("blocked send not released by close")
 	}
 }
