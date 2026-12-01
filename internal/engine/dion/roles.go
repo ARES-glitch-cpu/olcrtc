@@ -587,6 +587,13 @@ func (g *generation) onServerSpeakers(e speakers) {
 		listed[sp.SessionID] = true
 		if !g.isMe(sp.SessionID) {
 			g.addListedGuest(guestEntry{sessionID: sp.SessionID, userID: sp.UserID, name: sp.Name})
+			if sp.Cam {
+				// Its camera is on: the fast retries start afresh. Without
+				// this a phone slow to come up is asked only once a poll.
+				g.mu.Lock()
+				delete(g.failures, sp.SessionID)
+				g.mu.Unlock()
+			}
 		}
 	}
 	// The call's list is the truth: a guest it does not name is gone, even if
@@ -728,10 +735,6 @@ func (g *generation) placeGuests() {
 	}
 	for _, id := range g.order {
 		if _, has := g.slotOf[id]; has {
-			continue
-		}
-		// The retry cap holds for the poll too, not only the retry timer.
-		if g.failures[id] > maxSlotRetries {
 			continue
 		}
 		mid, ok := g.freeSlotLocked()

@@ -161,24 +161,59 @@ func TestSpeakersAnswerDropsUnlistedGuests(t *testing.T) {
 	within(t, 5*time.Second, "the unlisted guest dropped", func() bool { return guestCount(s) == 0 })
 }
 
-// The retry cap holds for every caller of placeGuests, the poll included.
-func TestServerStopsAskingACameraAfterTheRetryCap(t *testing.T) {
-	fast(t)
-	f := newFakeDion(t)
-	f.videoBare = 1000
-	f.speakers = func(me string) map[string]any {
+func listedGuest(cam bool) func(string) map[string]any {
+	return func(me string) map[string]any {
 		return map[string]any{
-			"speakers":      []map[string]any{{"session_id": "s-a", "user_id": "u-s-a", "name": "n-s-a", "cam_state": true}},
+			"speakers":      []map[string]any{{"session_id": "s-a", "user_id": "u-s-a", "name": "n-s-a", "cam_state": cam}},
 			"screensharing": map[string]any{"session_id": me},
 		}
 	}
+}
+
+func guestHasSlot(s *Session) bool {
+	s.mu.Lock()
+	g := s.gen
+	s.mu.Unlock()
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, ok := g.slotOf["s-a"]
+	return ok && g.camOK["s-a"]
+}
+
+// The cap stops the fast retries only: the speakers poll still asks again for
+// a listed guest without a slot, so a phone slow to come up gets its camera.
+func TestSpeakersPollAsksAgainPastTheRetryCap(t *testing.T) {
+	fast(t)
+	statEvery = 600 * time.Millisecond
+	f := newFakeDion(t)
+	f.videoBare = maxSlotRetries + 1
+	f.speakers = listedGuest(false)
 	s, _ := newSession(t, f.config(true))
 	connect(t, s)
 	within(t, 5*time.Second, "the cap reached", func() bool { return f.count(methodGetVideo) > maxSlotRetries })
-	time.Sleep(15 * screenRetry)
-	if n := f.count(methodGetVideo); n != maxSlotRetries+1 {
-		t.Fatalf("%d subscriptions, want the first and %d retries", n, maxSlotRetries)
-	}
+	within(t, 5*time.Second, "the poll asked again and the guest got its slot", func() bool { return guestHasSlot(s) })
+}
+
+// An answer that lists the guest with its camera on resets the count, so the
+// fast retries resume.
+func TestCameraOnAnswerResumesTheFastRetries(t *testing.T) {
+	fast(t)
+	statEvery = 600 * time.Millisecond
+	f := newFakeDion(t)
+	f.videoBare = 1000
+	f.speakers = listedGuest(false)
+	s, _ := newSession(t, f.config(true))
+	connect(t, s)
+	within(t, 5*time.Second, "the cap reached", func() bool { return f.count(methodGetVideo) > maxSlotRetries })
+	f.mu.Lock()
+	f.speakers = listedGuest(true)
+	f.mu.Unlock()
+	base := f.count(methodGetVideo)
+	// Without a reset a poll adds one ask; with it the retries add several.
+	within(t, 5*time.Second, "the fast retries resumed", func() bool { return f.count(methodGetVideo) >= base+maxSlotRetries })
 }
 
 // The first time a confirmed server has to switch its screen share on again
