@@ -50,14 +50,17 @@ const (
 	methodCamState      = "client:request:cam_state_change"
 	methodScreenOn      = "client:request:screensharing_switch_on"
 	methodScreenQuality = "client:request:screensharing_quality_change"
+	methodScreenOff     = "client:request:screensharing_switch_off"
+	methodScreenOnRsp   = "server:response:screensharing_switch_on"
 
 	productVersion      = "6.14.0"
 	subscriptionVersion = "2.0"
 
-	readIdle      = 60 * time.Second
-	eventsBuffer  = 64
-	handshakeWait = 10 * time.Second
-	writeWait     = 10 * time.Second
+	readIdle       = 60 * time.Second
+	eventsBuffer   = 64
+	handshakeWait  = 10 * time.Second
+	writeWait      = 10 * time.Second
+	closeFrameWait = 300 * time.Millisecond
 )
 
 // connectedWait is how long dialSignal waits for the connected notice; a test seam.
@@ -159,18 +162,22 @@ type (
 		Code                int
 		Msg                 string
 	}
-	kicked struct{}
-	closed struct{ err error }
+	// screenSwitchResult is the call's answer to screensharing_switch_on;
+	// an error means another session may hold the share.
+	screenSwitchResult struct{ Code int }
+	kicked             struct{}
+	closed             struct{ err error }
 )
 
-func (youJoined) sigEvent()       {}
-func (sdpAnswer) sigEvent()       {}
-func (speakerJoined) sigEvent()   {}
-func (speakerLeft) sigEvent()     {}
-func (speakers) sigEvent()        {}
-func (subscribeResult) sigEvent() {}
-func (kicked) sigEvent()          {}
-func (closed) sigEvent()          {}
+func (youJoined) sigEvent()          {}
+func (sdpAnswer) sigEvent()          {}
+func (speakerJoined) sigEvent()      {}
+func (speakerLeft) sigEvent()        {}
+func (speakers) sigEvent()           {}
+func (subscribeResult) sigEvent()    {}
+func (kicked) sigEvent()             {}
+func (screenSwitchResult) sigEvent() {}
+func (closed) sigEvent()             {}
 
 // signal is one DION signalling socket.
 type signal struct {
@@ -226,7 +233,10 @@ func (s *signal) close() error {
 		return nil
 	}
 	close(s.done)
-	// Closing the conn first unblocks a write stalled under writeMu.
+	// A close frame first, so the call drops the session at once; bounded, and
+	// closing the conn right after unblocks a write stalled under writeMu.
+	_ = s.conn.WriteControl(websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(closeFrameWait))
 	if err := s.conn.Close(); err != nil {
 		return fmt.Errorf("dion: signalling close: %w", err)
 	}
@@ -317,10 +327,20 @@ func decodeFrame(f frame) sigEvent {
 			r.Code, r.Msg = f.Error.Code, f.Error.Message
 		}
 		return r
+	case methodScreenOnRsp:
+		return decodeSwitch(f)
 	case methodYouKicked:
 		return kicked{}
 	}
 	return nil
+}
+
+func decodeSwitch(f frame) sigEvent {
+	r := screenSwitchResult{}
+	if f.Error != nil {
+		r.Code = f.Error.Code
+	}
+	return r
 }
 
 func decodeSpeakers(params json.RawMessage) sigEvent {
@@ -402,6 +422,8 @@ func (s *signal) sendCandidates(cands []iceCandidate) error {
 }
 
 func (s *signal) screenShareOn() error { return s.send(methodScreenOn, map[string]any{}) }
+
+func (s *signal) screenShareOff() error { return s.send(methodScreenOff, map[string]any{}) }
 
 func (s *signal) screenShareQuality(q string) error {
 	return s.send(methodScreenQuality, map[string]any{"quality": q})

@@ -9,8 +9,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/pion/interceptor"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
@@ -56,8 +58,16 @@ type generation struct {
 	failures map[string]int
 	// camOK marks the guests whose camera subscription the call confirmed.
 	camOK map[string]bool
-	// gotSpeakers is set by the first speakers answer.
-	gotSpeakers bool
+	// screenSharing (server): a speakers answer named this join as the sharer.
+	screenSharing bool
+	// callEnded: the call itself ended this join (kicked, socket gone).
+	callEnded atomic.Bool
+	// stale (client): sharer sessions that sent nothing for stallAfter; an
+	// answer naming one counts as no sharer until DION drops it.
+	stale      map[string]bool
+	okAt       time.Time
+	rx         *rxClock
+	stallAfter time.Duration
 
 	// client: the screen share asked for and whether DION confirmed it.
 	sharer   guestEntry
@@ -85,7 +95,9 @@ func newGeneration(s *Session, sig *signal, sessionID string) *generation {
 		sendMid: cameraSendMid,
 		guests:  map[string]guestEntry{}, slotOf: map[string]int{},
 		warned: map[string]bool{}, failures: map[string]int{}, camOK: map[string]bool{},
-		joined: make(chan youJoined, 1), answer: make(chan sdpAnswer, 1),
+		stale: map[string]bool{}, rx: &rxClock{},
+		stallAfter: stallAfter,
+		joined:     make(chan youJoined, 1), answer: make(chan sdpAnswer, 1),
 		connected: make(chan struct{}), failed: make(chan struct{}), done: make(chan struct{}),
 	}
 	if g.server {
@@ -173,9 +185,13 @@ func (g *generation) run() {
 			g.onSpeakers(e)
 		case subscribeResult:
 			g.onSubscribeResult(e)
+		case screenSwitchResult:
+			g.onSwitchResult(e)
 		case kicked:
+			g.callEnded.Store(true)
 			g.lose("the call was ended (you_kicked)")
 		case closed:
+			g.callEnded.Store(true)
 			g.lose(fmt.Sprintf("signalling socket closed: %v", e.err))
 		}
 	}
@@ -192,7 +208,7 @@ func (g *generation) join(ctx context.Context, eventID string) error {
 	}
 	logger.Debugf("dion: you_joined, %d ice servers", len(yj.ICE))
 
-	api, err := g.s.newAPI()
+	api, err := g.s.newAPI(g.rx)
 	if err != nil {
 		return err
 	}
@@ -397,10 +413,10 @@ func (c *candidates) send(batch []iceCandidate) {
 func (g *generation) becomeReady() {
 	if g.server {
 		// The call shows a screen share only once the sharer says so.
-		g.try("screensharing_switch_on", g.sig.screenShareOn)
-		g.try("screensharing_quality_change", func() error { return g.sig.screenShareQuality("good") })
+		g.switchOn()
 	} else {
 		g.try("cam_state_change", g.sig.camOn)
+		go g.watchStall()
 	}
 	g.mu.Lock()
 	g.ready = true
@@ -438,20 +454,37 @@ func (g *generation) afterICE() {
 func (g *generation) keepAsking() {
 	for {
 		g.mu.Lock()
-		sh, ok, got := g.sharer, g.screenOK, g.gotSpeakers
+		sh, ok, shared := g.sharer, g.screenOK, g.screenSharing
 		g.mu.Unlock()
+		wait := g.retry
+		asked := time.Now()
 		switch {
-		case g.server && got:
 		case g.server:
 			g.try("speakers state", g.sig.speakersState)
+			if shared {
+				wait = g.statPeriod
+			}
 		case !ok:
 			g.try("speakers state", g.sig.speakersState)
 			if sh.sessionID != "" {
 				g.askScreenShare(sh)
 			}
 		}
-		if !g.sleepRetry() {
+		if !g.sleepRetry(wait) {
 			return
+		}
+		// A confirmation that came in while sleeping slows the server down.
+		for g.server {
+			g.mu.Lock()
+			shared := g.screenSharing
+			g.mu.Unlock()
+			left := g.statPeriod - time.Since(asked)
+			if !shared || left <= 0 {
+				break
+			}
+			if !g.sleepRetry(left) {
+				return
+			}
 		}
 	}
 }
@@ -459,8 +492,7 @@ func (g *generation) keepAsking() {
 // sleepRetry waits one retry period, longer while the last screen share
 // request is younger than that, so two requests are never closer than a
 // period. It reports false once the join ends.
-func (g *generation) sleepRetry() bool {
-	wait := g.retry
+func (g *generation) sleepRetry(wait time.Duration) bool {
 	for {
 		select {
 		case <-g.ctx.Done():
@@ -470,14 +502,18 @@ func (g *generation) sleepRetry() bool {
 		g.mu.Lock()
 		left := time.Until(g.lastTry.Add(g.retry))
 		g.mu.Unlock()
-		if left <= 0 {
+		if left <= 0 || g.server {
 			return true
 		}
 		wait = left
 	}
 }
 
-func (g *generation) isMe(id string) bool { return id == "" || id == g.sessionID }
+// isMe is true for this join's session and every session this Session used
+// before: DION keeps an old one listed for a while after a rejoin.
+func (g *generation) isMe(id string) bool {
+	return id == "" || id == g.sessionID || g.s.wasMine(id)
+}
 
 func (g *generation) isReady() bool {
 	g.mu.Lock()
@@ -531,26 +567,52 @@ func (g *generation) onSpeakerLeft(e speakerLeft) {
 }
 
 func (g *generation) onSpeakers(e speakers) {
-	g.mu.Lock()
-	g.gotSpeakers = true
-	g.mu.Unlock()
 	if g.server {
-		for _, sp := range e.List {
-			if !g.isMe(sp.SessionID) {
-				g.addGuest(guestEntry{sessionID: sp.SessionID, userID: sp.UserID, name: sp.Name})
-			}
+		g.onServerSpeakers(e)
+		return
+	}
+	g.onClientSpeakers(e)
+}
+
+func (g *generation) onServerSpeakers(e speakers) {
+	for _, sp := range e.List {
+		if !g.isMe(sp.SessionID) {
+			g.addGuest(guestEntry{sessionID: sp.SessionID, userID: sp.UserID, name: sp.Name})
 		}
-		g.placeGuests()
-		return
 	}
-	if e.Sharer == nil {
+	// The screen share is confirmed by the answer, not assumed: while another
+	// session (or none) holds it, switch ours on again.
+	confirmed := e.Sharer != nil && e.Sharer.SessionID == g.sessionID
+	g.mu.Lock()
+	g.screenSharing = confirmed
+	g.mu.Unlock()
+	if !confirmed {
+		g.switchOn()
+	}
+	g.placeGuests()
+}
+
+func (g *generation) onClientSpeakers(e speakers) {
+	g.mu.Lock()
+	listed := make(map[string]bool, len(e.List)+1)
+	for _, sp := range e.List {
+		listed[sp.SessionID] = true
+	}
+	if e.Sharer != nil {
+		listed[e.Sharer.SessionID] = true
+	}
+	for id := range g.stale {
+		if !listed[id] {
+			delete(g.stale, id)
+		}
+	}
+	none := e.Sharer == nil || g.stale[e.Sharer.SessionID]
+	if none {
 		// Nobody shares: a sharer asked for earlier is gone.
-		g.mu.Lock()
 		g.clearSharerLocked()
-		g.mu.Unlock()
-		return
 	}
-	if g.isMe(e.Sharer.SessionID) {
+	g.mu.Unlock()
+	if none || g.isMe(e.Sharer.SessionID) {
 		return
 	}
 	g.mu.Lock()
@@ -718,6 +780,7 @@ func (g *generation) onScreenResult(r subscribeResult) {
 	}
 	if r.Code == 0 {
 		g.screenOK = true
+		g.okAt = time.Now()
 		g.mu.Unlock()
 		return
 	}
@@ -795,4 +858,117 @@ func (g *generation) videoInStats() []clientStatVideoIn {
 		out = append(out, in(screenRecvMid, g.sharer.sessionID))
 	}
 	return out
+}
+
+// --- the server's screen share ------------------------------------------------
+
+// switchOn asks the call to show this join's screen share.
+func (g *generation) switchOn() {
+	g.try("screensharing_switch_on", g.sig.screenShareOn)
+	g.try("screensharing_quality_change", func() error { return g.sig.screenShareQuality("good") })
+}
+
+// onSwitchResult takes a refusal of the screen share (another session may hold
+// it) as a reason to ask again shortly.
+func (g *generation) onSwitchResult(e screenSwitchResult) {
+	if !g.server || e.Code == 0 {
+		return
+	}
+	logger.Debugf("dion: screen share refused (%d)", e.Code)
+	g.mu.Lock()
+	g.screenSharing = false
+	g.mu.Unlock()
+	time.AfterFunc(g.retry, func() {
+		if g.alive() {
+			g.switchOn()
+		}
+	})
+}
+
+// leaveShare tells the call this server is going, so it can drop the session
+// at once instead of listing it as a ghost; it never holds a rejoin up for
+// more than leaveWait.
+func (g *generation) leaveShare() {
+	done := make(chan struct{})
+	go func() {
+		g.try("screensharing_switch_off", g.sig.screenShareOff)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(leaveWait):
+	}
+}
+
+// watchStall (client) drops a sharer whose video stopped arriving: after a
+// server rejoin DION keeps the old session listed, and nothing else says it
+// is gone.
+func (g *generation) watchStall() {
+	tick := time.NewTicker(max(g.stallAfter/4, time.Millisecond))
+	defer tick.Stop()
+	for {
+		select {
+		case <-g.ctx.Done():
+			return
+		case <-tick.C:
+		}
+		g.mu.Lock()
+		if g.screenOK {
+			since := g.okAt
+			if last := g.rx.last(); last.After(since) {
+				since = last
+			}
+			if time.Since(since) > g.stallAfter {
+				logger.Infof("dion: no video from %s for %s, looking for another sharer", g.sharer.sessionID, g.stallAfter)
+				g.stale[g.sharer.sessionID] = true
+				g.clearSharerLocked()
+			}
+		}
+		g.mu.Unlock()
+	}
+}
+
+// rxClock stamps the last video RTP packet that arrived on the join's peer
+// connection. The client receives one video stream, the server's screen share.
+type rxClock struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func (c *rxClock) touch() {
+	c.mu.Lock()
+	c.at = time.Now()
+	c.mu.Unlock()
+}
+
+func (c *rxClock) last() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.at
+}
+
+type rxFactory struct{ clock *rxClock }
+
+func (f rxFactory) NewInterceptor(string) (interceptor.Interceptor, error) {
+	return &rxInterceptor{clock: f.clock}, nil
+}
+
+type rxInterceptor struct {
+	interceptor.NoOp
+	clock *rxClock
+}
+
+func (i *rxInterceptor) BindRemoteStream(
+	info *interceptor.StreamInfo, reader interceptor.RTPReader,
+) interceptor.RTPReader {
+	if !strings.HasPrefix(info.MimeType, "video/") {
+		return reader
+	}
+	return interceptor.RTPReaderFunc(func(b []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
+		n, attrs, err := reader.Read(b, a)
+		if err == nil {
+			i.clock.touch()
+		}
+		return n, attrs, err //nolint:wrapcheck // the interceptor chain's own reader
+	})
 }

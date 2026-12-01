@@ -52,7 +52,9 @@ const (
 	defaultAPI    = "https://api.dion.vc"
 	wssPath       = "/conference/v1/connect/wss"
 	errorLimit    = 512
-	bodyLimit     = 1 << 20
+	// leaveWait bounds how long a rejoin waits for the call to hear screensharing_switch_off.
+	leaveWait = time.Second
+	bodyLimit = 1 << 20
 
 	videoPayloadType = 96
 	audioPayloadType = 111
@@ -69,6 +71,7 @@ var (
 	statFirst        = 1500 * time.Millisecond
 	statEvery        = 10 * time.Second
 	screenRetry      = 2 * time.Second
+	stallAfter       = 4 * time.Second
 )
 
 var (
@@ -86,6 +89,8 @@ type Session struct {
 	// What the provider issued: the guest's token and the call it joins.
 	token, eventID, api string
 	gen                 *generation
+	// past is every session id this Session has joined as, in any generation.
+	past map[string]bool
 
 	video    engine.VideoTrackState
 	keyframe atomic.Pointer[func()]
@@ -104,7 +109,7 @@ type Session struct {
 // New builds a session from provider credentials: Token is the guest's access
 // token, Extra the call's event id and the API base.
 func New(_ context.Context, cfg engine.Config) (engine.Session, error) { //nolint:unparam // the engine.Factory contract
-	s := &Session{cfg: cfg, closeCh: make(chan struct{})}
+	s := &Session{cfg: cfg, closeCh: make(chan struct{}), past: map[string]bool{}}
 	s.adopt(engine.Credentials{URL: cfg.URL, Token: cfg.Token, Extra: cfg.Extra})
 	s.Configure(engine.ReconnectorConfig{
 		MaxAttempts: maxReconnects,
@@ -192,7 +197,7 @@ func (s *Session) connectWSS(ctx context.Context, client *http.Client, api, toke
 
 // newAPI is pion set up as the web client's media side: VP8 and opus with the
 // feedback a browser offers and the default interceptors.
-func (s *Session) newAPI() (*webrtc.API, error) {
+func (s *Session) newAPI(rx *rxClock) (*webrtc.API, error) {
 	media := &webrtc.MediaEngine{}
 	feedback := []webrtc.RTCPFeedback{
 		{Type: "goog-remb"}, {Type: "ccm", Parameter: "fir"}, {Type: "nack"},
@@ -238,6 +243,7 @@ func (s *Session) newAPI() (*webrtc.API, error) {
 	); err != nil {
 		return nil, fmt.Errorf("dion: interceptors: %w", err)
 	}
+	registry.Add(rxFactory{rx})
 	return webrtc.NewAPI(
 		webrtc.WithMediaEngine(media),
 		webrtc.WithSettingEngine(settings),
@@ -262,6 +268,9 @@ func (s *Session) Connect(ctx context.Context) error {
 	client := protect.NewHTTPClient(resolver)
 	defer client.CloseIdleConnections()
 	sessionID := uuid.NewString()
+	s.mu.Lock()
+	s.past[sessionID] = true
+	s.mu.Unlock()
 	wssURL, err := s.connectWSS(ctx, client, api, token, sessionID)
 	if err != nil {
 		return err
@@ -323,6 +332,12 @@ func drain(track *webrtc.TrackRemote) {
 	}
 }
 
+func (s *Session) wasMine(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.past[id]
+}
+
 // reconnectAttempt asks the supervisor for a rejoin on behalf of one join. A
 // failure raised by a join already torn down says nothing about the session.
 func (s *Session) reconnectAttempt(gen *generation) {
@@ -356,6 +371,9 @@ func (s *Session) reconnect(ctx context.Context) error {
 	s.gen = nil
 	s.mu.Unlock()
 	if gen != nil {
+		if gen.server && !gen.callEnded.Load() {
+			gen.leaveShare()
+		}
 		gen.teardown()
 	}
 	if s.cfg.Refresh != nil {

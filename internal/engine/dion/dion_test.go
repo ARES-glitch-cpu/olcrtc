@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -64,6 +65,9 @@ type fakeDion struct {
 	speakersAsked int
 	// videoBare is how many get_video_from_user are refused by an error frame without params.
 	videoBare int
+	// switchErr is how many screensharing_switch_on are answered with an error.
+	switchErr  int
+	closeCodes []int
 	// relayMid is the slot the fake's media side sends a VP8 track into.
 	relayMid string
 	relay    *webrtc.TrackLocalStaticRTP
@@ -188,6 +192,12 @@ func (f *fakeDion) serveSocket(c *websocket.Conn) {
 			Params json.RawMessage `json:"params"`
 		}
 		if err := c.ReadJSON(&m); err != nil {
+			var ce *websocket.CloseError
+			if errors.As(err, &ce) {
+				f.mu.Lock()
+				f.closeCodes = append(f.closeCodes, ce.Code)
+				f.mu.Unlock()
+			}
 			return
 		}
 		f.mu.Lock()
@@ -207,6 +217,16 @@ func (f *fakeDion) serveSocket(c *websocket.Conn) {
 			pc = f.answer(c, m.Params)
 		case methodCandidates:
 			f.takeCandidates(pc, m.Params)
+		case methodScreenOn:
+			f.mu.Lock()
+			bad := f.switchErr > 0
+			if bad {
+				f.switchErr--
+			}
+			f.mu.Unlock()
+			if bad {
+				f.sendError(c, methodScreenOnRsp, 105, nil)
+			}
 		case methodSpeakersState:
 			f.mu.Lock()
 			fn, me := f.speakers, f.session
@@ -1122,11 +1142,15 @@ func TestClientKeepsAskingWhateverTheAnswer(t *testing.T) {
 func TestServerAsksSpeakersStateUntilAnswered(t *testing.T) {
 	fast(t)
 	f := newFakeDion(t)
+	statEvery = time.Hour
 	f.speakersSkip = 1
-	f.speakers = func(string) map[string]any {
-		return map[string]any{"speakers": []map[string]any{
-			{"session_id": "s-a", "user_id": "u-s-a", "name": "n-s-a", "cam_state": true},
-		}}
+	f.speakers = func(me string) map[string]any {
+		return map[string]any{
+			"speakers": []map[string]any{
+				{"session_id": "s-a", "user_id": "u-s-a", "name": "n-s-a", "cam_state": true},
+			},
+			"screensharing": map[string]any{"session_id": me},
+		}
 	}
 	s, _ := newSession(t, f.config(true))
 	connect(t, s)
@@ -1141,4 +1165,250 @@ func TestServerAsksSpeakersStateUntilAnswered(t *testing.T) {
 	if f.count(methodSpeakersState) != n {
 		t.Fatal("still asking after the answer")
 	}
+}
+
+func ghostSharer(string) map[string]any {
+	return map[string]any{
+		"speakers":      []map[string]any{{"session_id": "s-ghost", "user_id": "u-ghost", "name": "g"}},
+		"screensharing": map[string]any{"session_id": "s-ghost", "user_id": "u-ghost"},
+	}
+}
+
+func TestServerSwitchesOnAgainUntilConfirmed(t *testing.T) {
+	fast(t)
+	statEvery = time.Hour
+	f := newFakeDion(t)
+	f.speakers = ghostSharer
+	s, _ := newSession(t, f.config(true))
+	connect(t, s)
+	within(t, 5*time.Second, "switch_on repeated", func() bool { return f.count(methodScreenOn) >= 3 })
+	if f.count(methodScreenQuality) < 3 {
+		t.Errorf("%d quality changes with %d switch_on", f.count(methodScreenQuality), f.count(methodScreenOn))
+	}
+
+	// Confirmed: it stops. Then an answer that stops naming it brings it back.
+	f.mu.Lock()
+	f.speakers = func(me string) map[string]any {
+		return map[string]any{"speakers": []any{}, "screensharing": map[string]any{"session_id": me}}
+	}
+	f.mu.Unlock()
+	time.Sleep(3 * screenRetry)
+	n := f.count(methodScreenOn)
+	time.Sleep(6 * screenRetry)
+	if f.count(methodScreenOn) != n {
+		t.Fatal("switch_on repeated after the call named this join as the sharer")
+	}
+	f.mu.Lock()
+	f.speakers = ghostSharer
+	f.mu.Unlock()
+	// Confirmed asks are slow (a stats tick); an answer arrives on the next one.
+	statEvery = time.Hour
+	s.mu.Lock()
+	g := s.gen
+	s.mu.Unlock()
+	g.try("speakers state", g.sig.speakersState)
+	within(t, 5*time.Second, "switch_on again", func() bool { return f.count(methodScreenOn) > n })
+}
+
+func TestServerSwitchesOnAgainWhenTheCallRefuses(t *testing.T) {
+	fast(t)
+	f := newFakeDion(t)
+	f.switchErr = 1
+	s, _ := newSession(t, f.config(true))
+	connect(t, s)
+	within(t, 5*time.Second, "switch_on retried after the refusal", func() bool { return f.count(methodScreenOn) >= 2 })
+}
+
+func TestSwitchOnRefusalDecodes(t *testing.T) {
+	ev := decodeFrame(frame{Method: methodScreenOnRsp, Error: &rpcError{Code: 105}})
+	if r, ok := ev.(screenSwitchResult); !ok || r.Code != 105 {
+		t.Fatalf("%+v", ev)
+	}
+	if r, ok := decodeFrame(frame{Method: methodScreenOnRsp}).(screenSwitchResult); !ok || r.Code != 0 {
+		t.Fatal("an answer without error must decode as ok")
+	}
+}
+
+func TestServerLeavesBeforeARejoin(t *testing.T) {
+	fast(t)
+	f := newFakeDion(t)
+	s, _ := newSession(t, f.config(true))
+	var notified atomic.Int32
+	s.SetReconnectCallback(func() { notified.Add(1) })
+	connect(t, s)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.WatchConnection(ctx)
+
+	s.Reconnect("test")
+	within(t, 20*time.Second, "the rejoin", func() bool { return notified.Load() == 1 })
+	if f.count(methodScreenOff) != 1 {
+		t.Fatalf("%d screensharing_switch_off", f.count(methodScreenOff))
+	}
+	if f.index(methodScreenOff) > f.index(methodSubscribe)+0 && f.count(methodSubscribe) < 2 {
+		t.Fatal("order")
+	}
+	within(t, 5*time.Second, "a normal close frame", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.closeCodes) >= 1 && f.closeCodes[0] == websocket.CloseNormalClosure
+	})
+}
+
+func TestNoSwitchOffWhenTheCallEndedTheJoin(t *testing.T) {
+	fast(t)
+	f := newFakeDion(t)
+	s, _ := newSession(t, f.config(true))
+	var notified atomic.Int32
+	s.SetReconnectCallback(func() { notified.Add(1) })
+	connect(t, s)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.WatchConnection(ctx)
+	f.send(methodYouKicked, nil)
+	within(t, 20*time.Second, "the rejoin", func() bool { return notified.Load() == 1 })
+	if f.count(methodScreenOff) != 0 {
+		t.Fatal("switch_off sent after the call ended the join")
+	}
+}
+
+func TestPastSessionsAreNothing(t *testing.T) {
+	fast(t)
+	f := newFakeDion(t)
+	f.speakers = func(string) map[string]any { return map[string]any{"speakers": []any{}} }
+	s, _ := newSession(t, f.config(true))
+	var notified atomic.Int32
+	s.SetReconnectCallback(func() { notified.Add(1) })
+	connect(t, s)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.WatchConnection(ctx)
+	f.mu.Lock()
+	old := f.wss[0].session
+	f.mu.Unlock()
+	s.Reconnect("test")
+	within(t, 20*time.Second, "the rejoin", func() bool { return notified.Load() == 1 })
+	f.joined(old, true)
+	f.joined("s-real", true)
+	within(t, 5*time.Second, "the real guest subscribed", func() bool { return f.count(methodGetVideo) >= 1 })
+	time.Sleep(200 * time.Millisecond)
+	for _, r := range f.all(methodGetVideo) {
+		var m map[string]string
+		_ = json.Unmarshal(r.params, &m)
+		if m["session_id"] == old {
+			t.Fatal("the server subscribed the camera of its own past session")
+		}
+	}
+}
+
+func TestClientIgnoresItsOwnPastSessions(t *testing.T) {
+	fast(t)
+	f := newFakeDion(t)
+	var mu sync.Mutex
+	var old string
+	f.speakers = func(string) map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		return map[string]any{"speakers": []any{}, "screensharing": map[string]any{"session_id": old, "user_id": "u"}}
+	}
+	s, _ := newSession(t, f.config(false))
+	connect(t, s)
+	mu.Lock()
+	old = f.wss[0].session
+	mu.Unlock()
+	// a rejoined client: the old id is a past one now
+	s.mu.Lock()
+	s.past[old] = true
+	s.mu.Unlock()
+	f.send(methodSpeakerJoin, map[string]any{"session_id": "s-x", "user_id": "u", "name": "n"})
+	time.Sleep(300 * time.Millisecond)
+	if f.count(methodGetScreen) != 0 {
+		t.Fatal("the client subscribed to its own session")
+	}
+}
+
+func sharerSpeakers(id string) func(string) map[string]any {
+	return func(string) map[string]any {
+		return map[string]any{
+			"speakers":      []map[string]any{{"session_id": id, "user_id": "u-" + id, "name": "srv"}},
+			"screensharing": map[string]any{"session_id": id, "user_id": "u-" + id},
+		}
+	}
+}
+
+func TestClientDropsASharerThatSendsNothing(t *testing.T) {
+	fast(t)
+	old := stallAfter
+	stallAfter = 300 * time.Millisecond
+	t.Cleanup(func() { stallAfter = old })
+	f := newFakeDion(t)
+	f.speakers = sharerSpeakers("s-ghost")
+	s, _ := newSession(t, f.config(false))
+	connect(t, s)
+	within(t, 5*time.Second, "subscription", func() bool { return f.count(methodGetScreen) == 1 })
+	within(t, 5*time.Second, "the ghost dropped", func() bool {
+		_, sh, ok := peekGen(s)
+		return sh == "" && !ok
+	})
+	// The ghost is still named: that counts as nobody, no new subscription.
+	time.Sleep(6 * screenRetry)
+	if f.count(methodGetScreen) != 1 {
+		t.Fatalf("%d subscriptions to a stale sharer", f.count(methodGetScreen))
+	}
+	// A new server takes over.
+	f.mu.Lock()
+	f.speakers = sharerSpeakers("s-new")
+	f.mu.Unlock()
+	within(t, 5*time.Second, "the new sharer", func() bool { return f.count(methodGetScreen) == 2 })
+	var m map[string]string
+	_ = json.Unmarshal(f.all(methodGetScreen)[1].params, &m)
+	if m["session_id"] != "s-new" || m["transceiver_id"] != "14" {
+		t.Fatalf("second subscription %v", m)
+	}
+}
+
+func TestClientKeepsASharerWhoseVideoArrives(t *testing.T) {
+	fast(t)
+	old := stallAfter
+	stallAfter = 300 * time.Millisecond
+	t.Cleanup(func() { stallAfter = old })
+	f := newFakeDion(t)
+	f.relayMid = "14"
+	f.speakers = sharerSpeakers("s-live")
+	s, _ := newSession(t, f.config(false))
+	connect(t, s)
+	within(t, 5*time.Second, "subscription", func() bool { return f.count(methodGetScreen) == 1 })
+	stop := make(chan struct{})
+	defer close(stop)
+	var seq atomic.Uint32
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+				n := seq.Add(1)
+				_ = f.relay.WriteRTP(&rtp.Packet{
+					Header:  rtp.Header{Version: 2, PayloadType: 96, SequenceNumber: uint16(n), Timestamp: n * 1800}, //nolint:gosec // wraps
+					Payload: []byte{0x10, 0x02, 0x00, 0x9d, 0x01, 0x2a, 0x40, 0x01},
+				})
+			}
+		}
+	}()
+	time.Sleep(2 * time.Second)
+	if _, sh, ok := peekGen(s); sh != "s-live" || !ok {
+		t.Fatalf("the sharer was dropped while its video arrived: %q %v", sh, ok)
+	}
+}
+
+func peekGen(s *Session) (string, string, bool) {
+	s.mu.Lock()
+	g := s.gen
+	s.mu.Unlock()
+	if g == nil {
+		return "", "", false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.sessionID, g.sharer.sessionID, g.screenOK
 }
