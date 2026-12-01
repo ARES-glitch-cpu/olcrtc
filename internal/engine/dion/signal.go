@@ -57,6 +57,7 @@ const (
 	readIdle      = 60 * time.Second
 	eventsBuffer  = 64
 	handshakeWait = 10 * time.Second
+	writeWait     = 10 * time.Second
 )
 
 // connectedWait is how long dialSignal waits for the connected notice; a test seam.
@@ -175,7 +176,6 @@ func (closed) sigEvent()          {}
 type signal struct {
 	conn    *websocket.Conn
 	writeMu sync.Mutex
-	nextID  atomic.Int64
 	shut    atomic.Bool
 	done    chan struct{}
 	out     chan sigEvent
@@ -228,8 +228,7 @@ func (s *signal) close() error {
 		return nil
 	}
 	close(s.done)
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
+	// Closing the conn first unblocks a write stalled under writeMu.
 	if err := s.conn.Close(); err != nil {
 		return fmt.Errorf("dion: signalling close: %w", err)
 	}
@@ -347,7 +346,7 @@ func decodeSpeakers(params json.RawMessage) sigEvent {
 
 func (s *signal) send(method string, params any) error {
 	raw, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "method": method, "params": params, "id": s.nextID.Add(1),
+		"jsonrpc": "2.0", "method": method, "params": params,
 	})
 	if err != nil {
 		return fmt.Errorf("dion: marshal %s: %w", method, err)
@@ -357,6 +356,7 @@ func (s *signal) send(method string, params any) error {
 	if s.shut.Load() {
 		return ErrSignalClosed
 	}
+	_ = s.conn.SetWriteDeadline(time.Now().Add(writeWait))
 	if err := s.conn.WriteMessage(websocket.TextMessage, raw); err != nil {
 		return fmt.Errorf("dion: write %s: %w", method, err)
 	}

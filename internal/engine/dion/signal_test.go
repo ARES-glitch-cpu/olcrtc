@@ -273,7 +273,6 @@ func TestRequestsAreJSONRPC(t *testing.T) {
 		{methodPCIceStat, s.pcIceStat},
 		{methodClientStat, func() error { return s.clientStat(rep) }},
 	}
-	ids := map[float64]bool{}
 	for _, c := range sends {
 		if err := c.do(); err != nil {
 			t.Fatalf("%s: %v", c.method, err)
@@ -282,11 +281,9 @@ func TestRequestsAreJSONRPC(t *testing.T) {
 		if m["jsonrpc"] != "2.0" || m["method"] != c.method || m["params"] == nil {
 			t.Fatalf("%s: frame %v", c.method, m)
 		}
-		id, _ := m["id"].(float64)
-		if id == 0 || ids[id] {
-			t.Fatalf("%s: id %v", c.method, m["id"])
+		if len(m) != 3 || m["jsonrpc"] == nil || m["method"] == nil || m["params"] == nil {
+			t.Fatalf("%s: keys %v", c.method, m)
 		}
-		ids[id] = true
 		switch c.method {
 		case methodSubscribe:
 			p := m["params"].(map[string]any)
@@ -313,5 +310,34 @@ func TestRequestsAreJSONRPC(t *testing.T) {
 				t.Fatalf("speakers state: %v", err)
 			}
 		}
+	}
+}
+
+func TestSocketCloseReturnsWhileSendIsBlocked(t *testing.T) {
+	url := fake(t, func(c *websocket.Conn, _ *http.Request) {
+		notice(c)
+		time.Sleep(5 * time.Second) // never reads: the client's writes back up
+	})
+	s, err := dialSignal(context.Background(), url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan error, 1)
+	go func() { sent <- s.send("client:test", strings.Repeat("x", 64<<20)) }()
+	time.Sleep(300 * time.Millisecond) // let the write fill the socket buffers and block
+	done := make(chan struct{})
+	go func() { _ = s.close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("close() hung behind a stalled write")
+	}
+	select {
+	case err := <-sent:
+		if err == nil {
+			t.Fatal("blocked send reported success")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("blocked send not released by close")
 	}
 }
