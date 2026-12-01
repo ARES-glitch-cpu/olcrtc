@@ -56,18 +56,27 @@ type generation struct {
 	slotOf   map[string]int
 	warned   map[string]bool
 	failures map[string]int
+	// departed: sessions that left this join, so an answer composed before
+	// they left cannot bring them back.
+	departed map[string]bool
 	// camOK marks the guests whose camera subscription the call confirmed.
 	camOK map[string]bool
 	// screenSharing (server): a speakers answer named this join as the sharer.
 	screenSharing bool
+	// everConfirmed: the call named this join the sharer at least once;
+	// dropLogged: its dropping the share afterwards has been logged.
+	everConfirmed, dropLogged bool
 	// callEnded: the call itself ended this join (kicked, socket gone).
 	callEnded atomic.Bool
 	// stale (client): sharer sessions that sent nothing for stallAfter; an
 	// answer naming one counts as no sharer until DION drops it.
-	stale      map[string]bool
-	okAt       time.Time
-	rx         *rxClock
-	stallAfter time.Duration
+	// A mark clears when that sharer's video arrives after it, and expires
+	// after staleExpiry so a sharer is asked for again.
+	stale       map[string]time.Time
+	okAt        time.Time
+	rx          *rxClock
+	stallAfter  time.Duration
+	staleExpiry time.Duration
 
 	// client: the screen share asked for and whether DION confirmed it.
 	sharer   guestEntry
@@ -94,10 +103,10 @@ func newGeneration(s *Session, sig *signal, sessionID string) *generation {
 		speakersDelay: speakersAfterICE, statDelay: statFirst, statPeriod: statEvery, retry: screenRetry,
 		sendMid: cameraSendMid,
 		guests:  map[string]guestEntry{}, slotOf: map[string]int{},
-		warned: map[string]bool{}, failures: map[string]int{}, camOK: map[string]bool{},
-		stale: map[string]bool{}, rx: &rxClock{},
-		stallAfter: stallAfter,
-		joined:     make(chan youJoined, 1), answer: make(chan sdpAnswer, 1),
+		warned: map[string]bool{}, departed: map[string]bool{}, failures: map[string]int{}, camOK: map[string]bool{},
+		stale: map[string]time.Time{}, rx: newRxClock(),
+		stallAfter: stallAfter, staleExpiry: staleExpiry,
+		joined: make(chan youJoined, 1), answer: make(chan sdpAnswer, 1),
 		connected: make(chan struct{}), failed: make(chan struct{}), done: make(chan struct{}),
 	}
 	if g.server {
@@ -335,6 +344,13 @@ func (g *generation) attachTrack(p *peer) error {
 func (g *generation) watch(pc *webrtc.PeerConnection) {
 	pc.OnTrack(func(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
 		logger.Debugf("dion: remote track kind=%s codec=%s", track.Kind(), track.Codec().MimeType)
+		if !g.server && track.Kind() == webrtc.RTPCodecTypeVideo {
+			for _, tr := range pc.GetTransceivers() {
+				if tr.Receiver() == receiver && tr.Mid() == strconv.Itoa(screenRecvMid) {
+					g.rx.watch(uint32(track.SSRC()))
+				}
+			}
+		}
 		handler := g.s.video.VideoTrackHandler()
 		if handler != nil && track.Kind() == webrtc.RTPCodecTypeVideo &&
 			strings.EqualFold(track.Codec().MimeType, webrtc.MimeTypeVP8) {
@@ -540,17 +556,8 @@ func (g *generation) onSpeakerJoined(e speakerJoined) {
 func (g *generation) onSpeakerLeft(e speakerLeft) {
 	if g.server {
 		g.mu.Lock()
-		delete(g.guests, e.SessionID)
-		delete(g.slotOf, e.SessionID)
-		delete(g.warned, e.SessionID)
-		delete(g.failures, e.SessionID)
-		delete(g.camOK, e.SessionID)
-		for i, id := range g.order {
-			if id == e.SessionID {
-				g.order = append(g.order[:i], g.order[i+1:]...)
-				break
-			}
-		}
+		g.departed[e.SessionID] = true
+		g.removeGuestLocked(e.SessionID)
 		g.mu.Unlock()
 		g.placeGuests()
 		return
@@ -575,17 +582,34 @@ func (g *generation) onSpeakers(e speakers) {
 }
 
 func (g *generation) onServerSpeakers(e speakers) {
+	listed := make(map[string]bool, len(e.List))
 	for _, sp := range e.List {
+		listed[sp.SessionID] = true
 		if !g.isMe(sp.SessionID) {
-			g.addGuest(guestEntry{sessionID: sp.SessionID, userID: sp.UserID, name: sp.Name})
+			g.addListedGuest(guestEntry{sessionID: sp.SessionID, userID: sp.UserID, name: sp.Name})
 		}
 	}
+	// The call's list is the truth: a guest it does not name is gone, even if
+	// its speaker_left was never heard.
+	g.mu.Lock()
+	for _, id := range append([]string(nil), g.order...) {
+		if !listed[id] {
+			g.removeGuestLocked(id)
+		}
+	}
+	g.mu.Unlock()
 	// The screen share is confirmed by the answer, not assumed: while another
 	// session (or none) holds it, switch ours on again.
 	confirmed := e.Sharer != nil && e.Sharer.SessionID == g.sessionID
 	g.mu.Lock()
 	g.screenSharing = confirmed
+	dropped := !confirmed && g.everConfirmed && !g.dropLogged
+	g.everConfirmed = g.everConfirmed || confirmed
+	g.dropLogged = g.dropLogged || dropped
 	g.mu.Unlock()
+	if dropped {
+		logger.Infof("dion: screen share dropped by the call after it was confirmed; switching it on again")
+	}
 	if !confirmed {
 		g.switchOn()
 	}
@@ -601,12 +625,15 @@ func (g *generation) onClientSpeakers(e speakers) {
 	if e.Sharer != nil {
 		listed[e.Sharer.SessionID] = true
 	}
-	for id := range g.stale {
-		if !listed[id] {
+	for id, at := range g.stale {
+		if !listed[id] || time.Since(at) > g.staleExpiry {
 			delete(g.stale, id)
 		}
 	}
-	none := e.Sharer == nil || g.stale[e.Sharer.SessionID]
+	none := e.Sharer == nil
+	if !none {
+		_, none = g.stale[e.Sharer.SessionID]
+	}
 	if none {
 		// Nobody shares: a sharer asked for earlier is gone.
 		g.clearSharerLocked()
@@ -639,9 +666,34 @@ func (g *generation) onSubscribeResult(r subscribeResult) {
 
 // --- server: cameras ------------------------------------------------------
 
+// addListedGuest adds a guest a speakers answer names, unless it left since.
+func (g *generation) addListedGuest(e guestEntry) {
+	g.mu.Lock()
+	gone := g.departed[e.sessionID]
+	g.mu.Unlock()
+	if !gone {
+		g.addGuest(e)
+	}
+}
+
+func (g *generation) removeGuestLocked(id string) {
+	delete(g.guests, id)
+	delete(g.slotOf, id)
+	delete(g.warned, id)
+	delete(g.failures, id)
+	delete(g.camOK, id)
+	for i, o := range g.order {
+		if o == id {
+			g.order = append(g.order[:i], g.order[i+1:]...)
+			break
+		}
+	}
+}
+
 func (g *generation) addGuest(e guestEntry) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	delete(g.departed, e.sessionID)
 	if _, ok := g.guests[e.sessionID]; !ok {
 		g.order = append(g.order, e.sessionID)
 	}
@@ -676,6 +728,10 @@ func (g *generation) placeGuests() {
 	}
 	for _, id := range g.order {
 		if _, has := g.slotOf[id]; has {
+			continue
+		}
+		// The retry cap holds for the poll too, not only the retry timer.
+		if g.failures[id] > maxSlotRetries {
 			continue
 		}
 		mid, ok := g.freeSlotLocked()
@@ -913,6 +969,15 @@ func (g *generation) watchStall() {
 		case <-tick.C:
 		}
 		g.mu.Lock()
+		// A marked sharer whose video is back was only paused: a ghost sends
+		// none. Dropping the mark lets the next speakers answer subscribe it.
+		last := g.rx.last()
+		for id, at := range g.stale {
+			if last.After(at) {
+				logger.Infof("dion: video from %s is back", id)
+				delete(g.stale, id)
+			}
+		}
 		if g.screenOK {
 			since := g.okAt
 			if last := g.rx.last(); last.After(since) {
@@ -920,7 +985,7 @@ func (g *generation) watchStall() {
 			}
 			if time.Since(since) > g.stallAfter {
 				logger.Infof("dion: no video from %s for %s, looking for another sharer", g.sharer.sessionID, g.stallAfter)
-				g.stale[g.sharer.sessionID] = true
+				g.stale[g.sharer.sessionID] = time.Now()
 				g.clearSharerLocked()
 			}
 		}
@@ -928,16 +993,29 @@ func (g *generation) watchStall() {
 	}
 }
 
-// rxClock stamps the last video RTP packet that arrived on the join's peer
-// connection. The client receives one video stream, the server's screen share.
+// rxClock stamps the last RTP packet of the screen share's stream: the call
+// also sends padding and probing streams that say nothing about the sharer.
 type rxClock struct {
 	mu sync.Mutex
 	at time.Time
+	// watched is the SSRCs whose packets count: the screen share's alone.
+	watched map[uint32]bool
 }
 
-func (c *rxClock) touch() {
+func newRxClock() *rxClock { return &rxClock{watched: map[uint32]bool{}} }
+
+// watch makes the packets of ssrc count.
+func (c *rxClock) watch(ssrc uint32) {
 	c.mu.Lock()
-	c.at = time.Now()
+	c.watched[ssrc] = true
+	c.mu.Unlock()
+}
+
+func (c *rxClock) touch(ssrc uint32) {
+	c.mu.Lock()
+	if c.watched[ssrc] {
+		c.at = time.Now()
+	}
 	c.mu.Unlock()
 }
 
@@ -964,10 +1042,11 @@ func (i *rxInterceptor) BindRemoteStream(
 	if !strings.HasPrefix(info.MimeType, "video/") {
 		return reader
 	}
+	ssrc := info.SSRC
 	return interceptor.RTPReaderFunc(func(b []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
 		n, attrs, err := reader.Read(b, a)
 		if err == nil {
-			i.clock.touch()
+			i.clock.touch(ssrc)
 		}
 		return n, attrs, err //nolint:wrapcheck // the interceptor chain's own reader
 	})
