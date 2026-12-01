@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/openlibrecommunity/olcrtc/internal/auth"
+	authDion "github.com/openlibrecommunity/olcrtc/internal/auth/dion"
 	authJitsi "github.com/openlibrecommunity/olcrtc/internal/auth/jitsi"
 	authMaxCalls "github.com/openlibrecommunity/olcrtc/internal/auth/maxcalls"
 	authMtsLink "github.com/openlibrecommunity/olcrtc/internal/auth/mtslink"
@@ -22,6 +23,7 @@ import (
 	authVKCalls "github.com/openlibrecommunity/olcrtc/internal/auth/vkcalls"
 	authWBStream "github.com/openlibrecommunity/olcrtc/internal/auth/wbstream"
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
+	engineDion "github.com/openlibrecommunity/olcrtc/internal/engine/dion"
 	"github.com/openlibrecommunity/olcrtc/internal/engine/goolom"
 	engineJitsi "github.com/openlibrecommunity/olcrtc/internal/engine/jitsi"
 	engineMaxCalls "github.com/openlibrecommunity/olcrtc/internal/engine/maxcalls"
@@ -120,7 +122,7 @@ func Available() []string {
 }
 
 // RegisterDefaults wires the built-in providers: jitsi, telemost, wbstream,
-// salutejazz, vkcalls, mtslink, max and "none" (direct engine access).
+// salutejazz, vkcalls, mtslink, dion, max and "none" (direct engine access).
 func RegisterDefaults() {
 	registerLivekitEngine()
 	engine.Register("goolom", goolom.New)
@@ -128,6 +130,7 @@ func RegisterDefaults() {
 	engine.Register("salutejazz", engineSaluteJazz.New)
 	engine.Register("vkcalls", engineVKCalls.New)
 	engine.Register("mtslink", engineMtsLink.New)
+	engine.Register("dion", engineDion.New)
 	engine.Register("max", engineMaxCalls.New)
 	register("wbstream", authWBStream.Provider{})
 	register("telemost", authTelemost.Provider{})
@@ -135,6 +138,7 @@ func RegisterDefaults() {
 	register("salutejazz", authSaluteJazz.New())
 	register("vkcalls", authVKCalls.New())
 	register("mtslink", authMtsLink.New())
+	register("dion", authDion.New())
 	register("max", authMaxCalls.Provider{})
 	register("none", nil)
 }

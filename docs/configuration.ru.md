@@ -52,7 +52,7 @@ olcrtc /etc/olcrtc/client.yaml
 | YAML path | Значение |
 |---|---|
 | `mode` | `srv`, `cnc` или `gen` |
-| `auth.provider` | `jitsi`, `telemost`, `wbstream`, `salutejazz`, `vkcalls`, `mtslink`, `none` |
+| `auth.provider` | `jitsi`, `telemost`, `wbstream`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `none` |
 | `auth.token` | необязательный заранее выданный токен аккаунта провайдера |
 | `room.id` | ID/URL комнаты для выбранного провайдера |
 | `room.channel` | необязательный ID канала для peer-routing сценариев |
@@ -284,7 +284,10 @@ failover:
 (`https://vk.ru/call/join/<id>`) — `room.id` принимает её как есть;
 для `mtslink` создай постоянную встречу в кабинете MTS Link и вставь ссылку
 входа (`https://my.mts-link.ru/j/<owner>/<event>`): гость входит в неё без
-организатора внутри.
+организатора внутри; для `dion` включи гостевой доступ у встречи DION и
+вставь её ссылку (`https://dion.vc/event/abc-def-ghi`, подойдёт и голый slug
+или `dion://abc-def-ghi`): оба конца входят гостями, без аккаунта и секрета
+DION.
 
 Свежая комната VK держит первых участников в топологии DIRECT: двое сами её
 не переключают, третий одновременный участник — переключает, и после этого
