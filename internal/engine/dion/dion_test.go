@@ -58,6 +58,12 @@ type fakeDion struct {
 	// in turn (the last repeats); empty = 0.
 	screenCodes []int
 	screenSeen  int
+	// a code of -1 above means no answer at all.
+	// speakersSkip is how many speakers-state requests go unanswered.
+	speakersSkip  int
+	speakersAsked int
+	// videoBare is how many get_video_from_user are refused by an error frame without params.
+	videoBare int
 	// relayMid is the slot the fake's media side sends a VP8 track into.
 	relayMid string
 	relay    *webrtc.TrackLocalStaticRTP
@@ -204,8 +210,10 @@ func (f *fakeDion) serveSocket(c *websocket.Conn) {
 		case methodSpeakersState:
 			f.mu.Lock()
 			fn, me := f.speakers, f.session
+			f.speakersAsked++
+			skip := f.speakersAsked <= f.speakersSkip
 			f.mu.Unlock()
-			if fn != nil {
+			if fn != nil && !skip {
 				enc, _ := zipEncode(fn(me))
 				f.push(c, methodSpeakersRsp, enc)
 			}
@@ -223,6 +231,9 @@ func (f *fakeDion) serveSocket(c *websocket.Conn) {
 			f.screenSeen++
 			f.mu.Unlock()
 			reply := map[string]any{"session_id": p.Session, "transceiver_id": p.Mid}
+			if code < 0 {
+				continue
+			}
 			if code != 0 {
 				f.sendError(c, methodScreenRsp, code, reply)
 			} else {
@@ -234,6 +245,16 @@ func (f *fakeDion) serveSocket(c *websocket.Conn) {
 				Mid     string `json:"transceiver_id"`
 			}
 			_ = json.Unmarshal(m.Params, &p)
+			f.mu.Lock()
+			bare := f.videoBare > 0
+			if bare {
+				f.videoBare--
+			}
+			f.mu.Unlock()
+			if bare {
+				f.sendError(c, methodVideoRsp, 500, nil)
+				continue
+			}
 			f.push(c, methodVideoRsp, map[string]any{"session_id": p.Session, "transceiver_id": p.Mid})
 		}
 	}
@@ -1053,5 +1074,71 @@ func TestConnectWSSRefusalIsAnError(t *testing.T) {
 	s, _ := newSession(t, f.config(false))
 	if err := s.Connect(context.Background()); err == nil {
 		t.Fatal("a refused connect/wss connected")
+	}
+}
+
+func TestServerRetriesACameraRefusedWithoutParams(t *testing.T) {
+	fast(t)
+	f := newFakeDion(t)
+	f.videoBare = 1
+	s, _ := newSession(t, f.config(true))
+	connect(t, s)
+	f.joined("s-a", true)
+	within(t, 5*time.Second, "the subscription tried again", func() bool { return f.count(methodGetVideo) >= 2 })
+	rs := f.all(methodGetVideo)
+	var first, second map[string]string
+	_ = json.Unmarshal(rs[0].params, &first)
+	_ = json.Unmarshal(rs[1].params, &second)
+	if second["session_id"] != "s-a" || second["transceiver_id"] != first["transceiver_id"] {
+		t.Fatalf("retry %v after %v", second, first)
+	}
+	time.Sleep(4 * screenRetry)
+	if f.count(methodGetVideo) != 2 {
+		t.Fatalf("%d subscriptions after the confirmed one", f.count(methodGetVideo))
+	}
+}
+
+func TestClientKeepsAskingWhateverTheAnswer(t *testing.T) {
+	fast(t)
+	f := newFakeDion(t)
+	f.speakers = screenSpeakers
+	f.screenCodes = []int{-1, 500, 0}
+	s, _ := newSession(t, f.config(false))
+	connect(t, s)
+	within(t, 5*time.Second, "three requests", func() bool { return f.count(methodGetScreen) >= 3 })
+	rs := f.all(methodGetScreen)
+	for i := 1; i < 3; i++ {
+		gap := rs[i].at.Sub(rs[i-1].at)
+		if gap < screenRetry-10*time.Millisecond || gap > 4*screenRetry {
+			t.Errorf("request %d came after %s, want about %s", i, gap, screenRetry)
+		}
+	}
+	time.Sleep(6 * screenRetry)
+	if f.count(methodGetScreen) != 3 {
+		t.Fatalf("%d requests after the confirmation", f.count(methodGetScreen))
+	}
+}
+
+func TestServerAsksSpeakersStateUntilAnswered(t *testing.T) {
+	fast(t)
+	f := newFakeDion(t)
+	f.speakersSkip = 1
+	f.speakers = func(string) map[string]any {
+		return map[string]any{"speakers": []map[string]any{
+			{"session_id": "s-a", "user_id": "u-s-a", "name": "n-s-a", "cam_state": true},
+		}}
+	}
+	s, _ := newSession(t, f.config(true))
+	connect(t, s)
+	within(t, 5*time.Second, "a second speakers state", func() bool { return f.count(methodSpeakersState) >= 2 })
+	rs := f.all(methodSpeakersState)
+	if gap := rs[1].at.Sub(rs[0].at); gap < screenRetry-10*time.Millisecond {
+		t.Errorf("asked again after %s, want about %s", gap, screenRetry)
+	}
+	within(t, 5*time.Second, "the listed guest subscribed", func() bool { return f.count(methodGetVideo) == 1 })
+	n := f.count(methodSpeakersState)
+	time.Sleep(6 * screenRetry)
+	if f.count(methodSpeakersState) != n {
+		t.Fatal("still asking after the answer")
 	}
 }

@@ -54,11 +54,16 @@ type generation struct {
 	slotOf   map[string]int
 	warned   map[string]bool
 	failures map[string]int
+	// camOK marks the guests whose camera subscription the call confirmed.
+	camOK map[string]bool
+	// gotSpeakers is set by the first speakers answer.
+	gotSpeakers bool
 
 	// client: the screen share asked for and whether DION confirmed it.
-	sharer     guestEntry
-	screenOK   bool
-	retryTimer *time.Timer
+	sharer   guestEntry
+	screenOK bool
+	// lastTry is when the client last asked the call about the screen share.
+	lastTry time.Time
 
 	joined chan youJoined
 	answer chan sdpAnswer
@@ -79,7 +84,7 @@ func newGeneration(s *Session, sig *signal, sessionID string) *generation {
 		speakersDelay: speakersAfterICE, statDelay: statFirst, statPeriod: statEvery, retry: screenRetry,
 		sendMid: cameraSendMid,
 		guests:  map[string]guestEntry{}, slotOf: map[string]int{},
-		warned: map[string]bool{}, failures: map[string]int{},
+		warned: map[string]bool{}, failures: map[string]int{}, camOK: map[string]bool{},
 		joined: make(chan youJoined, 1), answer: make(chan sdpAnswer, 1),
 		connected: make(chan struct{}), failed: make(chan struct{}), done: make(chan struct{}),
 	}
@@ -123,9 +128,6 @@ func (g *generation) teardown() {
 	g.cancel()
 	g.mu.Lock()
 	pc := g.pc
-	if g.retryTimer != nil {
-		g.retryTimer.Stop()
-	}
 	g.mu.Unlock()
 	_ = g.sig.close()
 	if pc != nil {
@@ -426,7 +428,53 @@ func (g *generation) afterICE() {
 		return
 	case <-time.After(g.speakersDelay):
 	}
-	g.try("speakers state", g.sig.speakersState)
+	g.keepAsking()
+}
+
+// keepAsking asks the call who is in it, and goes on every retry period until
+// what this role waits for has come: the first speakers answer on the server;
+// on the client a confirmed screen share, with the request for it repeated
+// while a sharer is known. A refusal or no answer never ends it.
+func (g *generation) keepAsking() {
+	for {
+		g.mu.Lock()
+		sh, ok, got := g.sharer, g.screenOK, g.gotSpeakers
+		g.mu.Unlock()
+		switch {
+		case g.server && got:
+		case g.server:
+			g.try("speakers state", g.sig.speakersState)
+		case !ok:
+			g.try("speakers state", g.sig.speakersState)
+			if sh.sessionID != "" {
+				g.askScreenShare(sh)
+			}
+		}
+		if !g.sleepRetry() {
+			return
+		}
+	}
+}
+
+// sleepRetry waits one retry period, longer while the last screen share
+// request is younger than that, so two requests are never closer than a
+// period. It reports false once the join ends.
+func (g *generation) sleepRetry() bool {
+	wait := g.retry
+	for {
+		select {
+		case <-g.ctx.Done():
+			return false
+		case <-time.After(wait):
+		}
+		g.mu.Lock()
+		left := time.Until(g.lastTry.Add(g.retry))
+		g.mu.Unlock()
+		if left <= 0 {
+			return true
+		}
+		wait = left
+	}
 }
 
 func (g *generation) isMe(id string) bool { return id == "" || id == g.sessionID }
@@ -460,6 +508,7 @@ func (g *generation) onSpeakerLeft(e speakerLeft) {
 		delete(g.slotOf, e.SessionID)
 		delete(g.warned, e.SessionID)
 		delete(g.failures, e.SessionID)
+		delete(g.camOK, e.SessionID)
 		for i, id := range g.order {
 			if id == e.SessionID {
 				g.order = append(g.order[:i], g.order[i+1:]...)
@@ -482,6 +531,9 @@ func (g *generation) onSpeakerLeft(e speakerLeft) {
 }
 
 func (g *generation) onSpeakers(e speakers) {
+	g.mu.Lock()
+	g.gotSpeakers = true
+	g.mu.Unlock()
 	if g.server {
 		for _, sp := range e.List {
 			if !g.isMe(sp.SessionID) {
@@ -491,7 +543,14 @@ func (g *generation) onSpeakers(e speakers) {
 		g.placeGuests()
 		return
 	}
-	if e.Sharer == nil || g.isMe(e.Sharer.SessionID) {
+	if e.Sharer == nil {
+		// Nobody shares: a sharer asked for earlier is gone.
+		g.mu.Lock()
+		g.clearSharerLocked()
+		g.mu.Unlock()
+		return
+	}
+	if g.isMe(e.Sharer.SessionID) {
 		return
 	}
 	g.mu.Lock()
@@ -511,8 +570,8 @@ func (g *generation) onSubscribeResult(r subscribeResult) {
 		g.onScreenResult(r)
 		return
 	}
-	if r.RPC == methodVideoRsp && g.server && r.Code != 0 {
-		g.onCameraRefused(r)
+	if r.RPC == methodVideoRsp && g.server {
+		g.onCameraResult(r)
 	}
 }
 
@@ -579,19 +638,52 @@ func (g *generation) placeGuests() {
 	}
 }
 
-// onCameraRefused frees the slot of a subscription the call refused and tries
-// that guest again shortly, a bounded number of times.
-func (g *generation) onCameraRefused(r subscribeResult) {
+// cameraOfLocked names the guest a camera answer is about: by its session id;
+// an answer without one (an error frame carries no params) by the slot it
+// names, else the oldest subscription the call has not confirmed.
+func (g *generation) cameraOfLocked(r subscribeResult) string {
+	if r.SessionID != "" {
+		if _, has := g.slotOf[r.SessionID]; has {
+			return r.SessionID
+		}
+		return ""
+	}
+	if r.Mid != "" {
+		for id, m := range g.slotOf {
+			if strconv.Itoa(m) == r.Mid {
+				return id
+			}
+		}
+	}
+	for _, id := range g.order {
+		if _, has := g.slotOf[id]; has && !g.camOK[id] {
+			return id
+		}
+	}
+	return ""
+}
+
+// onCameraResult records a confirmed camera subscription, or frees the slot of
+// one the call refused and tries that guest again shortly, a bounded number
+// of times.
+func (g *generation) onCameraResult(r subscribeResult) {
 	g.mu.Lock()
-	if _, has := g.slotOf[r.SessionID]; !has {
+	id := g.cameraOfLocked(r)
+	if id == "" {
 		g.mu.Unlock()
 		return
 	}
-	delete(g.slotOf, r.SessionID)
-	g.failures[r.SessionID]++
-	again := g.failures[r.SessionID] <= maxSlotRetries
+	if r.Code == 0 {
+		g.camOK[id] = true
+		g.mu.Unlock()
+		return
+	}
+	delete(g.slotOf, id)
+	delete(g.camOK, id)
+	g.failures[id]++
+	again := g.failures[id] <= maxSlotRetries
 	g.mu.Unlock()
-	logger.Debugf("dion: camera of %s refused (%d)", r.SessionID, r.Code)
+	logger.Debugf("dion: camera of %s refused (%d)", id, r.Code)
 	if again {
 		time.AfterFunc(g.retry, func() {
 			if g.alive() {
@@ -606,13 +698,12 @@ func (g *generation) onCameraRefused(r subscribeResult) {
 func (g *generation) clearSharerLocked() {
 	g.sharer = guestEntry{}
 	g.screenOK = false
-	if g.retryTimer != nil {
-		g.retryTimer.Stop()
-		g.retryTimer = nil
-	}
 }
 
 func (g *generation) askScreenShare(sh guestEntry) {
+	g.mu.Lock()
+	g.lastTry = time.Now()
+	g.mu.Unlock()
 	if err := g.sig.getScreenShareFrom(sh.sessionID, sh.userID, strconv.Itoa(screenRecvMid)); err != nil {
 		logger.Debugf("dion: get screen share from %s: %v", sh.sessionID, err)
 	}
@@ -627,31 +718,16 @@ func (g *generation) onScreenResult(r subscribeResult) {
 	}
 	if r.Code == 0 {
 		g.screenOK = true
-		if g.retryTimer != nil {
-			g.retryTimer.Stop()
-			g.retryTimer = nil
-		}
 		g.mu.Unlock()
 		return
 	}
-	// 105: the server has not switched its screen share on yet.
+	g.mu.Unlock()
+	// 105: the server has not switched its screen share on yet; keepAsking
+	// repeats the request whatever the code.
 	if r.Code != screenNotOn {
-		g.mu.Unlock()
 		logger.Debugf("dion: screen share of %s refused (%d)", sh.sessionID, r.Code)
 		return
 	}
-	if g.retryTimer != nil {
-		g.retryTimer.Stop()
-	}
-	g.retryTimer = time.AfterFunc(g.retry, func() {
-		g.mu.Lock()
-		again := g.sharer.sessionID == sh.sessionID && !g.screenOK && g.alive()
-		g.mu.Unlock()
-		if again {
-			g.askScreenShare(sh)
-		}
-	})
-	g.mu.Unlock()
 	g.try("speakers state", g.sig.speakersState)
 }
 
@@ -678,22 +754,7 @@ func (g *generation) reportStats() {
 			return
 		case <-tick.C:
 			g.sendReport()
-			g.askForSharer()
 		}
-	}
-}
-
-// askForSharer asks the call who is sharing while the client has no screen
-// share: the server may have switched it on after the last answer.
-func (g *generation) askForSharer() {
-	if g.server {
-		return
-	}
-	g.mu.Lock()
-	none := g.sharer.sessionID == ""
-	g.mu.Unlock()
-	if none {
-		g.try("speakers state", g.sig.speakersState)
 	}
 }
 
