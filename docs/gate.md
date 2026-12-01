@@ -33,7 +33,7 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 ```
 
 - `-olcrtc.gate-dry` prints the plan, one cell id per line, and runs nothing. On the local target it needs no room and no token; the link target still needs the link, whose pair it plans.
-- Jitsi and SaluteJazz need no secret. Telemost, VK Calls and MTS Link need pre-made rooms; WB Stream, walked only when named, needs rooms and an account token: see [Rooms and secrets](#rooms-and-secrets). Put them in the environment, for example from a file outside the repository (`set -a; . ~/gate.env; set +a`), not on the command line.
+- Jitsi and SaluteJazz need no secret. Telemost, VK Calls, MTS Link and DION need pre-made rooms; WB Stream, walked only when named, needs rooms and an account token: see [Rooms and secrets](#rooms-and-secrets). Put them in the environment, for example from a file outside the repository (`set -a; . ~/gate.env; set +a`), not on the command line.
 - The local target builds `cmd/olcrtc` with `-tags olcrtc_testhooks`, so `go` must be on `PATH`.
 - The run ends 90 s before the `go test` deadline, so the report is written even when time runs out; cells it did not reach fail as not run. Give `-timeout` well above the run: the default 10 m cuts most runs short. A `-timeout` that leaves no more than 90 s is refused.
 - Against a fleet node: `-olcrtc.gate-target=link` with the `olcrtc://` link in `OLCRTC_GATE_LINK`. The server is the node's; the load goes to public URLs (`-olcrtc.gate-link-small`, `-olcrtc.gate-link-big`, `-olcrtc.gate-link-sink`), and the run writes no logs.
@@ -45,12 +45,13 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 | `-olcrtc.gate` | off | run the gate |
 | `-olcrtc.gate-target` | `local` | `local`: a child server per pair; `link`: the server behind an `olcrtc://` link |
 | `-olcrtc.gate-dir` | `gate-artifacts` | where the report and the scrubbed logs go; a relative path is taken from the module root |
-| `-olcrtc.gate-providers` | `jitsi,mtslink,salutejazz,vkcalls` | providers of the local target, run one after another. `wbstream`, `telemost` and `max` are carried and left out of the default, and each runs only when named: WB Stream closed its beta to its own staff on 2026-10-10 and answers every join 401, Telemost's relay cuts every published track to a trickle (#58), and the MAX account the pair signs in with is locked (2026-10-19) |
+| `-olcrtc.gate-providers` | `jitsi,mtslink,salutejazz,vkcalls,dion` | providers of the local target, run one after another. `wbstream`, `telemost` and `max` are carried and left out of the default, and each runs only when named: WB Stream closed its beta to its own staff on 2026-10-10 and answers every join 401, Telemost's relay cuts every published track to a trickle (#58), and the MAX account the pair signs in with is locked (2026-10-19) |
 | `-olcrtc.gate-transports` | `datachannel,seichannel,vp8channel` | transports of the local target, see [Pairs](#pairs); `videochannel` runs only when named |
 | `-olcrtc.gate-clients` | the build's own | `cli` in a default build, `mobile` in an `olcrtc_lean` one, one flavour per process |
 | `-olcrtc.gate-telemost-rooms` | empty | Telemost pool; else `OLCRTC_GATE_TELEMOST_ROOMS` |
 | `-olcrtc.gate-vkcalls-rooms` | empty | VK Calls pool, join links; else `OLCRTC_GATE_VKCALLS_ROOMS` |
 | `-olcrtc.gate-mtslink-rooms` | empty | MTS Link pool, event join links; else `OLCRTC_GATE_MTSLINK_ROOMS` |
+| `-olcrtc.gate-dion-rooms` | empty | DION pool, join links (https://dion.vc/event/<slug>); else `OLCRTC_GATE_DION_ROOMS` |
 | `-olcrtc.gate-max-rooms` | empty | max pool, join links (max.ru/joincall/&#x200b;*); else `OLCRTC_GATE_MAX_ROOMS` |
 | `-olcrtc.gate-wbstream-rooms` | empty | WB Stream pool; else `OLCRTC_GATE_WBSTREAM_ROOMS` |
 | `-olcrtc.gate-jitsi-hosts` | empty | Jitsi hosts used instead of the instance list; else `OLCRTC_GATE_JITSI_HOSTS` |
@@ -71,6 +72,7 @@ The environment:
 | `OLCRTC_GATE_TELEMOST_ROOMS` | Telemost pool, when its flag is empty |
 | `OLCRTC_GATE_VKCALLS_ROOMS` | VK Calls pool, when its flag is empty |
 | `OLCRTC_GATE_MTSLINK_ROOMS` | MTS Link pool, when its flag is empty |
+| `OLCRTC_GATE_DION_ROOMS` | DION pool, when its flag is empty |
 | `OLCRTC_GATE_MAX_ROOMS` | max pool, when its flag is empty |
 | `OLCRTC_GATE_MAX_KEYS` | the max pair's two calls session keys, comma-separated, the server's first; the two engine sides are two identities, or the SFU's same-uid dedup tears the pair apart |
 | `OLCRTC_GATE_WBSTREAM_ROOMS` | WB Stream pool, when its flag is empty |
@@ -101,6 +103,7 @@ Pool entries:
 | Telemost | an `http://` URL, or a URL without a scheme | the same URL with `https://` |
 | VK Calls | `https://vk.ru/call/join/<id>` | the link as given |
 | MTS Link | `https://my.mts-link.ru/j/<owner>/<event>` | the link as given |
+| DION | `https://dion.vc/event/<slug>`, a bare `<slug>` or `dion://<slug>` | the entry as given |
 | WB Stream | `<id>` | `<id>` |
 | WB Stream | `https://stream.wb.ru/room/<id>`, with or without the scheme | `<id>`, the last path segment; a query or fragment is dropped |
 
@@ -112,6 +115,7 @@ Secrets of the engine repository (Settings > Secrets and variables > Actions) fo
 |---|---|---|---|
 | `GATE_TELEMOST_ROOMS` | yes | `OLCRTC_GATE_TELEMOST_ROOMS` | Telemost pool: ids or room URLs |
 | `GATE_MTSLINK_ROOMS` | yes | `OLCRTC_GATE_MTSLINK_ROOMS` | MTS Link pool: event join links (https://my.mts-link.ru/j/<owner>/<event>) of endless meetings. In the default walk since 2026-10-11, after the engine's live validation |
+| `GATE_DION_ROOMS` | yes | `OLCRTC_GATE_DION_ROOMS` | DION pool: join links (https://dion.vc/event/<slug>) of DION video meetings; a bare slug or `dion://<slug>` is read as well. In the default walk |
 | `GATE_WBSTREAM_ROOMS` | no | `OLCRTC_GATE_WBSTREAM_ROOMS` | WB Stream pool: ids or room URLs. Read when `wbstream` is named in `-olcrtc.gate-providers` |
 | `GATE_WBSTREAM_TOKEN` | no | `OLCRTC_GATE_WBSTREAM_TOKEN` | WB Stream account access token, read with the pool |
 | `GATE_JITSI_HOSTS` | no | `OLCRTC_GATE_JITSI_HOSTS` | Jitsi hosts; empty means the instance list |
@@ -132,6 +136,7 @@ The local target crosses the providers with the transports in the order given an
 | `wbstream` | `vp8channel`, `videochannel`, `seichannel` (WB guests cannot publish data) |
 | `vkcalls` | `vp8channel`, `videochannel` (the SFU bridges no data between guests) |
 | `mtslink` | `vp8channel` (the SFU relays no data between guests and forwards VP9 and H264, never VP8: `vp8channel` dresses its frames as VP9 for it, the other video transports publish what it does not take) |
+| `dion` | `vp8channel` (a DION guest gets media only, so no data channel; the engine's lane is vp8channel) |
 | `max` | `datachannel` (the P2P pair's datagram channel is the measured lane: 2.7-5.7 Mbit/s up, 777 kbit/s down through the room's SFU relay; the counterparty answers no sendable media track, so no video transport) |
 | `salutejazz` | `datachannel` (Sber admits a guest to the room's data channels only, never to a media track) |
 
@@ -159,7 +164,7 @@ The client flavours, one per process:
 | S6 | late server bridge | a fresh server whose Jitsi bridge opens 3 s late, then one 8 s late (olcbox#22) | the client ready no sooner than the delay, the proof the bridge was late, and within the delay plus the handshake budget | local target, `jitsi/datachannel`, both flavours |
 | S7 | phone memory | peak heap and RSS from S2's start to S4's end over the baseline read before the client started; goroutines before S1 and at S4's end | `heap_growth_bytes`, `rss_growth_bytes`, `goroutine_growth` | load pairs, `mobile` |
 
-Load pairs are `jitsi/datachannel`, `mtslink/vp8channel`, `salutejazz/datachannel` and `vkcalls/vp8channel` (and `telemost/vp8channel`, `max/datachannel` and `wbstream/vp8channel` when they are named) on the local target, the link's pair on the link target. The big pull is `-olcrtc.gate-big-mb` MiB. The scenarios of a client run in order on one tunnel. S6 delays the bridge through `OLCRTC_TEST_BRIDGE_DELAY`, which only a server built with `olcrtc_testhooks` reads; a release build has no such hook. Such a server also reads `OLCRTC_TEST_PROVIDER_DROP_AFTER`, a Go duration: that long after it joins, it drops its provider once and rebuilds it, as a relay that cuts its connection makes it do (olcrtc#19). No scenario sets it; the server takes it from the environment of the run. The local target starts every server with `OLCRTC_TEST_ALLOW_PRIVATE_TARGETS=1` as well: the origin the client pulls from is on loopback, which a server's egress policy refuses, and only such a server lifts the policy for it.
+Load pairs are `jitsi/datachannel`, `mtslink/vp8channel`, `dion/vp8channel`, `salutejazz/datachannel` and `vkcalls/vp8channel` (and `telemost/vp8channel`, `max/datachannel` and `wbstream/vp8channel` when they are named) on the local target, the link's pair on the link target. The big pull is `-olcrtc.gate-big-mb` MiB. The scenarios of a client run in order on one tunnel. S6 delays the bridge through `OLCRTC_TEST_BRIDGE_DELAY`, which only a server built with `olcrtc_testhooks` reads; a release build has no such hook. Such a server also reads `OLCRTC_TEST_PROVIDER_DROP_AFTER`, a Go duration: that long after it joins, it drops its provider once and rebuilds it, as a relay that cuts its connection makes it do (olcrtc#19). No scenario sets it; the server takes it from the environment of the run. The local target starts every server with `OLCRTC_TEST_ALLOW_PRIVATE_TARGETS=1` as well: the origin the client pulls from is on loopback, which a server's egress policy refuses, and only such a server lifts the policy for it.
 
 A cell has 5 min, S2 and S3 have 10. A server that did not come up gets one more try 30 s later (a missing token or pool room gets none), then its cells fail with the reason and the server's last log line, usually the provider's answer; a client that did not come up fails its cells too. Cells are not retried: a flake under load is a finding.
 

@@ -245,7 +245,8 @@ jobs:
     #
     # Secrets reach go test through step env only, never argv or script text
     # (amendment A7). GATE_TELEMOST_ROOMS (a pool of room ids or URLs,
-    # comma-separated) and GATE_MTSLINK_ROOMS (a pool of event join links) are
+    # comma-separated) and GATE_MTSLINK_ROOMS (a pool of event join links) and GATE_DION_ROOMS (a
+    # pool of DION join links) are
     # required; GATE_JITSI_HOSTS is optional, empty means the instance list.
     # Jitsi and SaluteJazz rooms are made fresh per pair and need no secret.
     # GATE_WBSTREAM_ROOMS and GATE_WBSTREAM_TOKEN are read only when wbstream
@@ -268,7 +269,7 @@ jobs:
         # Telemost's relay cuts every published track to a trickle (#58), and the MAX
         # account the pair signs in with is locked (2026-10-19). Put each back here
         # and in localProviders together, the day it works again.
-        provider: [jitsi, salutejazz, vkcalls, mtslink]
+        provider: [jitsi, salutejazz, vkcalls, mtslink, dion]
     # ai-generated: the `needs` list beyond gate-plan. The gate holds live
     # rooms, so a branch whose unit tests or lint already failed must not
     # take that slot: it cannot merge anyway. Waiting costs the two or three
@@ -313,6 +314,7 @@ jobs:
           GATE_JITSI_HOSTS: ${{ secrets.GATE_JITSI_HOSTS }}
           GATE_VKCALLS_ROOMS: ${{ secrets.GATE_VKCALLS_ROOMS }}
           GATE_MTSLINK_ROOMS: ${{ secrets.GATE_MTSLINK_ROOMS }}
+          GATE_DION_ROOMS: ${{ secrets.GATE_DION_ROOMS }}
           GATE_MAX_ROOMS: ${{ secrets.GATE_MAX_ROOMS }}
           GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
         run: |
@@ -334,6 +336,12 @@ jobs:
             mask "${path##*/}"
             owner="${path%/*}"; mask "${owner##*/}"
           done < <(entries "$GATE_MTSLINK_ROOMS")
+          # A DION entry is a join link, a bare slug or dion://<slug>: the
+          # entry and its slug, the last path segment, each on its own too.
+          while IFS= read -r e; do
+            mask "$e"
+            mask "$(sed -E 's|^[A-Za-z]+://||; s|[?#].*||; s|/+$||; s|.*/||' <<<"$e")"
+          done < <(entries "$GATE_DION_ROOMS")
           # A Jitsi host as given, and bare, as room URLs and errors carry it.
           while IFS= read -r e; do
             mask "$e"
@@ -359,6 +367,7 @@ jobs:
           }
           require GATE_TELEMOST_ROOMS "a comma-separated pool of Telemost room ids or URLs"
           require GATE_MTSLINK_ROOMS "a comma-separated pool of MTS Link event join links (https://my.mts-link.ru/j/<owner>/<event>) of endless meetings"
+          require GATE_DION_ROOMS "a comma-separated pool of DION join links (https://dion.vc/event/<slug>)"
           require GATE_MAX_ROOMS "a comma-separated pool of max join links (https://max.ru/joincall/<hash>)"
           require GATE_MAX_KEYS "two comma-separated max calls session keys, the server's first (OLCRTC_GATE_MAX_KEYS)"
 
@@ -381,6 +390,7 @@ jobs:
           OLCRTC_GATE_JITSI_HOSTS: ${{ secrets.GATE_JITSI_HOSTS }}
           OLCRTC_GATE_VKCALLS_ROOMS: ${{ secrets.GATE_VKCALLS_ROOMS }}
           OLCRTC_GATE_MTSLINK_ROOMS: ${{ secrets.GATE_MTSLINK_ROOMS }}
+          OLCRTC_GATE_DION_ROOMS: ${{ secrets.GATE_DION_ROOMS }}
           OLCRTC_GATE_MAX_ROOMS: ${{ secrets.GATE_MAX_ROOMS }}
           OLCRTC_GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
         run: |
@@ -402,6 +412,7 @@ jobs:
           OLCRTC_GATE_JITSI_HOSTS: ${{ secrets.GATE_JITSI_HOSTS }}
           OLCRTC_GATE_VKCALLS_ROOMS: ${{ secrets.GATE_VKCALLS_ROOMS }}
           OLCRTC_GATE_MTSLINK_ROOMS: ${{ secrets.GATE_MTSLINK_ROOMS }}
+          OLCRTC_GATE_DION_ROOMS: ${{ secrets.GATE_DION_ROOMS }}
           OLCRTC_GATE_MAX_ROOMS: ${{ secrets.GATE_MAX_ROOMS }}
           OLCRTC_GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
         run: |
@@ -424,6 +435,7 @@ jobs:
           OLCRTC_GATE_JITSI_HOSTS: ${{ secrets.GATE_JITSI_HOSTS }}
           OLCRTC_GATE_VKCALLS_ROOMS: ${{ secrets.GATE_VKCALLS_ROOMS }}
           OLCRTC_GATE_MTSLINK_ROOMS: ${{ secrets.GATE_MTSLINK_ROOMS }}
+          OLCRTC_GATE_DION_ROOMS: ${{ secrets.GATE_DION_ROOMS }}
           OLCRTC_GATE_MAX_ROOMS: ${{ secrets.GATE_MAX_ROOMS }}
           OLCRTC_GATE_MAX_KEYS: ${{ secrets.GATE_MAX_KEYS }}
         run: |
