@@ -45,6 +45,7 @@ var (
 	ErrNoSignalURL     = errors.New("dion: connect/wss gave no url")
 	ErrLayoutDrift     = errors.New("dion: offer layout drifted")
 	ErrNoSender        = errors.New("dion: no sender on the send line")
+	ErrNoEventID       = errors.New("dion: no event_id in the credentials")
 )
 
 const (
@@ -72,6 +73,7 @@ var (
 	statEvery        = 10 * time.Second
 	screenRetry      = 2 * time.Second
 	stallAfter       = 4 * time.Second
+	staleExpiry      = 60 * time.Second
 )
 
 var (
@@ -108,15 +110,21 @@ type Session struct {
 
 // New builds a session from provider credentials: Token is the guest's access
 // token, Extra the call's event id and the API base.
-func New(_ context.Context, cfg engine.Config) (engine.Session, error) { //nolint:unparam // the engine.Factory contract
+func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
+	if cfg.Extra["event_id"] == "" {
+		return nil, ErrNoEventID
+	}
 	s := &Session{cfg: cfg, closeCh: make(chan struct{}), past: map[string]bool{}}
 	s.adopt(engine.Credentials{URL: cfg.URL, Token: cfg.Token, Extra: cfg.Extra})
 	s.Configure(engine.ReconnectorConfig{
 		MaxAttempts: maxReconnects,
-		Reconnect:   s.reconnect,
-		OnError:     func(err error) { logger.Debugf("dion: reconnect failed: %v", err) },
-		OnLimit:     func(string) { s.signalEnded("reconnect limit reached") },
-		LimitReason: "reconnect limit reached",
+		// Only failed attempts count: a call DION ends every 90 minutes is
+		// rejoined for as long as the engine runs.
+		CountFailures: true,
+		Reconnect:     s.reconnect,
+		OnError:       func(err error) { logger.Debugf("dion: reconnect failed: %v", err) },
+		OnLimit:       func(string) { s.signalEnded("reconnect limit reached") },
+		LimitReason:   "reconnect limit reached",
 	})
 	return s, nil
 }
@@ -344,7 +352,10 @@ func (s *Session) reconnectAttempt(gen *generation) {
 	if s.closed.Load() || gen.isDone() {
 		return
 	}
-	s.Request(s.closed.Load(), s.reconnecting.Load())
+	// Never "reconnecting": a rejoin's own NotifyReconnect runs while the flag
+	// is still set, and a join lost in that window would be dropped for good.
+	// The generation guard above already filters joins torn down by a rejoin.
+	s.Request(s.closed.Load(), false)
 }
 
 // Reconnect asks the session to rejoin the call; upper layers call it when a
@@ -429,6 +440,11 @@ func (s *Session) Close() error {
 	s.gen = nil
 	s.mu.Unlock()
 	if gen != nil {
+		// A server going away says so, so DION drops its screen share at once
+		// instead of listing a ghost until it times the session out.
+		if gen.server && !gen.callEnded.Load() && gen.isReady() {
+			gen.leaveShare()
+		}
 		gen.teardown()
 	}
 	s.closeOnce.Do(func() { close(s.closeCh) })

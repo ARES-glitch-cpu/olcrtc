@@ -88,6 +88,11 @@ func validateTransportRegistration(cfg Config) error {
 	if !slices.Contains(transport.Available(), cfg.Transport) {
 		return fmt.Errorf("%w: %s (available: %v)", ErrUnsupportedTransport, cfg.Transport, transport.Available())
 	}
+	// ai-generated: only vp8channel tells the engine it is the serving side, so
+	// any other transport joins both ends of a DION call as clients.
+	if cfg.Provider == providerDion && cfg.Transport != transportVP8 {
+		return fmt.Errorf("%w: got %s", ErrDionTransport, cfg.Transport)
+	}
 	return nil
 }
 

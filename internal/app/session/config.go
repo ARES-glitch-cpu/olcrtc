@@ -22,6 +22,7 @@ const (
 
 const (
 	providerNone     = "none"
+	providerDion     = "dion"
 	transportVideo   = "videochannel"
 	transportVP8     = "vp8channel"
 	transportSEI     = "seichannel"
@@ -48,7 +49,9 @@ var (
 	ErrAmountRequired   = errors.New("amount required for gen mode (set gen.amount)")
 	ErrProviderRequired = errors.New(
 		"auth provider required (set auth.provider to jitsi, telemost, wbstream or none)")
-	ErrUnsupportedProvider  = errors.New("unsupported provider")
+	ErrUnsupportedProvider = errors.New("unsupported provider")
+	ErrDionTransport       = errors.New(
+		"provider dion carries only the vp8channel transport (set transport to vp8channel)")
 	ErrUnsupportedTransport = errors.New("unsupported transport")
 	ErrTransportRequired    = errors.New(
 		"transport required (set transport to datachannel, videochannel, seichannel or vp8channel)")

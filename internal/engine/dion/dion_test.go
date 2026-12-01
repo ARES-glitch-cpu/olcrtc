@@ -540,7 +540,7 @@ func mediaSections(sdp string) []string {
 }
 
 func TestEngineContract(t *testing.T) {
-	sess, err := New(context.Background(), engine.Config{})
+	sess, err := New(context.Background(), engine.Config{Extra: map[string]string{"event_id": testEvent}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1051,8 +1051,9 @@ func TestTenFailedRejoinsEnd(t *testing.T) {
 	case <-time.After(5 * time.Minute):
 		t.Fatal("the session never ended")
 	}
-	if n := f.wssCount(); n != 11 {
-		t.Fatalf("%d connect/wss calls, want the first join and ten rejoins", n)
+	// Only failures count, and the session ends once more than ten have failed.
+	if n := f.wssCount(); n != 12 {
+		t.Fatalf("%d connect/wss calls, want the first join and eleven failed rejoins", n)
 	}
 }
 
