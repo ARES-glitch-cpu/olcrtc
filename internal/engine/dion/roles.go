@@ -116,6 +116,7 @@ func newGeneration(s *Session, sig *signal, sessionID string) *generation {
 	if g.server {
 		g.sendMid = screenSendMid
 	}
+	sig.setSelf(sessionID)
 	g.ctx, g.cancel = context.WithCancel(context.Background())
 	return g
 }
@@ -347,7 +348,10 @@ func (g *generation) attachTrack(p *peer) error {
 // watch wires the peer connection's tracks and states to the session.
 func (g *generation) watch(pc *webrtc.PeerConnection) {
 	pc.OnTrack(func(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
-		logger.Debugf("dion: remote track kind=%s codec=%s", track.Kind(), track.Codec().MimeType)
+		if logger.IsVerbose() {
+			logger.Debugf("dion: remote track kind=%s mid=%s codec=%s ssrc=%d",
+				track.Kind(), receiverMid(pc, receiver), track.Codec().MimeType, track.SSRC())
+		}
 		if !g.server && track.Kind() == webrtc.RTPCodecTypeVideo {
 			for _, tr := range pc.GetTransceivers() {
 				if tr.Receiver() == receiver && tr.Mid() == strconv.Itoa(screenRecvMid) {
@@ -381,6 +385,16 @@ func (g *generation) watch(pc *webrtc.PeerConnection) {
 			g.lose("peer connection " + state.String())
 		}
 	})
+}
+
+// receiverMid is the mid of the line a receiver belongs to, "?" if none.
+func receiverMid(pc *webrtc.PeerConnection, receiver *webrtc.RTPReceiver) string {
+	for _, tr := range pc.GetTransceivers() {
+		if tr.Receiver() == receiver {
+			return tr.Mid()
+		}
+	}
+	return "?"
 }
 
 // candidates holds local candidates back until the answer is applied, then

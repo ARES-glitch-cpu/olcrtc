@@ -91,6 +91,24 @@ func decodedPart(text string, dec *base64.Encoding, secret string) string {
 	return ""
 }
 
+// The clients log at debug too: DION's signalling trace shows an answer's
+// error message, DION's own text, which could name the room.
+func TestCellLogScrubsTheDIONTrace(t *testing.T) {
+	ep := Endpoint{Provider: "dion", Transport: "vp8channel", Room: "abc-def-ghi", Key: strings.Repeat("cd", 32)}
+	c := StartCapture()
+	defer c.Stop()
+	l := c.Begin()
+	logPrintf(`dion: sig in server:response:get_video_from_user code=100 msg="no event abc-def-ghi" session=0123abcd`)
+	p := filepath.Join(t.TempDir(), "cli-start.log")
+	if err := l.WriteScrubbed(p, ep.Secrets()...); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(p)
+	if strings.Contains(string(raw), "abc-def-ghi") || !strings.Contains(string(raw), `msg="no event <room>" session=0123abcd`) {
+		t.Fatalf("file = %q", string(raw))
+	}
+}
+
 func TestCellLogWriteScrubbed(t *testing.T) {
 	c := StartCapture()
 	defer c.Stop()

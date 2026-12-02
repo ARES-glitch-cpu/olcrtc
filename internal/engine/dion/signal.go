@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	authdion "github.com/openlibrecommunity/olcrtc/internal/auth/dion"
+	"github.com/openlibrecommunity/olcrtc/internal/logger"
 	"github.com/openlibrecommunity/olcrtc/internal/protect"
 )
 
@@ -199,6 +200,8 @@ type signal struct {
 	shut    atomic.Bool
 	done    chan struct{}
 	out     chan sigEvent
+	// self is this join's session id (a string), for the trace.
+	self atomic.Value
 }
 
 // dialSignal opens the socket with the web client's identity and waits for the
@@ -230,6 +233,9 @@ func dialSignal(ctx context.Context, wssURL string, d *websocket.Dialer) (*signa
 		_ = conn.Close()
 		return nil, fmt.Errorf("%w: %w", ErrConnectedNotice, err)
 	}
+	if logger.IsVerbose() {
+		logger.Debugf("%s", traceIn(f, nil, ""))
+	}
 	if f.Method != methodConnected {
 		_ = conn.Close()
 		return nil, fmt.Errorf("%w: %s", ErrNotConnected, f.Method)
@@ -240,6 +246,14 @@ func dialSignal(ctx context.Context, wssURL string, d *websocket.Dialer) (*signa
 }
 
 func (s *signal) events() <-chan sigEvent { return s.out }
+
+// setSelf names this join's session, so the trace can tell it in a speakers answer.
+func (s *signal) setSelf(id string) { s.self.Store(id) }
+
+func (s *signal) selfID() string {
+	id, _ := s.self.Load().(string)
+	return id
+}
 
 func (s *signal) close() error {
 	if !s.shut.CompareAndSwap(false, true) {
@@ -278,7 +292,11 @@ func (s *signal) readLoop() {
 		if json.Unmarshal(raw, &f) != nil {
 			continue
 		}
-		if ev := decodeFrame(f); ev != nil {
+		ev := decodeFrame(f)
+		if logger.IsVerbose() {
+			logger.Debugf("%s", traceIn(f, ev, s.selfID()))
+		}
+		if ev != nil {
 			s.emit(ev)
 		}
 	}
@@ -390,6 +408,9 @@ func (s *signal) send(method string, params any) error {
 	_ = s.conn.SetWriteDeadline(time.Now().Add(writeWait))
 	if err := s.conn.WriteMessage(websocket.TextMessage, raw); err != nil {
 		return fmt.Errorf("dion: write %s: %w", method, err)
+	}
+	if logger.IsVerbose() {
+		logger.Debugf("%s", traceOut(method, raw))
 	}
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
+	"github.com/openlibrecommunity/olcrtc/internal/logger"
 	"github.com/openlibrecommunity/olcrtc/pkg/olcrtc/client"
 )
 
@@ -93,6 +94,9 @@ func cliConfig(ep Endpoint) client.Config {
 func (c cliClient) Start(ctx context.Context, ep Endpoint) (*Tunnel, error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	cfg := cliConfig(ep)
+	// The CLI's debug: true, as the server's YAML has it, so a red cell's
+	// start log carries the engine's debug lines too.
+	logger.SetVerbose(true)
 	ready := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() { done <- c.run(runCtx, cfg, func(addr string) { ready <- addr }) }()

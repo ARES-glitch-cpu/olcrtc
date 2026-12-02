@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openlibrecommunity/olcrtc/internal/logger"
 	"github.com/openlibrecommunity/olcrtc/mobile"
 )
 
@@ -38,6 +39,18 @@ func TestMobileClientRefusesABadEndpointBeforeStarting(t *testing.T) {
 				t.Fatalf("Start = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// The runtime logs at debug, as the server does (its YAML says debug: true).
+func TestMobileClientRunsWithDebug(t *testing.T) {
+	logger.SetVerbose(false)
+	t.Cleanup(func() { logger.SetVerbose(false) })
+	if err := configureMobile(mobile.New(), fakeEndpoint("jitsi", "datachannel")); err != nil {
+		t.Fatal(err)
+	}
+	if !logger.IsVerbose() {
+		t.Fatal("the mobile runtime is configured without debug")
 	}
 }
 

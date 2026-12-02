@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openlibrecommunity/olcrtc/internal/logger"
 	runtimecfg "github.com/openlibrecommunity/olcrtc/internal/runtime"
 	"github.com/openlibrecommunity/olcrtc/pkg/olcrtc/client"
 )
@@ -119,6 +120,29 @@ func TestCLIClientStartReturnsTheListenerAndStopEndsTheRun(t *testing.T) {
 		t.Fatal("Stop returned before the run ended")
 	}
 	within(t, time.Second, "a second Stop", tun.Stop)
+}
+
+// The client logs at debug, as the server does (its YAML says debug: true):
+// a red cell's <flavour>-start.log then carries the engine's debug lines.
+func TestCLIClientRunsWithDebug(t *testing.T) {
+	logger.SetVerbose(false)
+	t.Cleanup(func() { logger.SetVerbose(false) })
+	var verbose atomic.Bool
+	c := fakeCLI(func(ctx context.Context, _ client.Config, onReady func(string)) error {
+		verbose.Store(logger.IsVerbose())
+		onReady("127.0.0.1:1080")
+		<-ctx.Done()
+		return nil
+	})
+	c.start, c.stop = 5*time.Second, 5*time.Second
+	tun, err := c.Start(context.Background(), fakeEndpoint("dion", "vp8channel"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	within(t, time.Second, "Stop", tun.Stop)
+	if !verbose.Load() {
+		t.Fatal("the cli client ran without debug")
+	}
 }
 
 func TestCLIClientStartLeavesNoRunBehindWhenItFails(t *testing.T) {
