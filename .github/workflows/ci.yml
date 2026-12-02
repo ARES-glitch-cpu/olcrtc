@@ -248,10 +248,12 @@ jobs:
     # comma-separated) and GATE_MTSLINK_ROOMS (a pool of event join links) and GATE_DION_ROOMS (a
     # pool of DION join links) are
     # required; GATE_JITSI_HOSTS is optional, empty means the instance list.
-    # Jitsi and SaluteJazz rooms are made fresh per pair and need no secret.
+    # Jitsi rooms (and SaluteJazz ones, when named) are made fresh per pair and need no secret.
     # GATE_WBSTREAM_ROOMS and GATE_WBSTREAM_TOKEN are read only when wbstream
     # is named: the service closed its beta to its own staff on 2026-10-10
     # and is out of the default walk (internal/gate localProviders).
+    # GATE_VKCALLS_ROOMS is read only when vkcalls is named, which it is not
+    # in the default walk (VK refuses every guest since 2026-12-02).
     #
     # Fork rule: GitHub gives a pull request from a fork no secrets, so this
     # job does not run for one. It shows as skipped and gate-plan's summary
@@ -265,11 +267,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Telemost and MAX are out of the default walk (internal/gate localProviders):
-        # Telemost's relay cuts every published track to a trickle (#58), and the MAX
-        # account the pair signs in with is locked (2026-10-19). Put each back here
-        # and in localProviders together, the day it works again.
-        provider: [jitsi, salutejazz, vkcalls, mtslink, dion]
+        # Telemost, MAX, SaluteJazz and VK Calls are out of the default walk
+        # (internal/gate localProviders): Telemost's relay cuts every published
+        # track to a trickle (#58), the MAX account the pair signs in with is
+        # locked (2026-10-19), SaluteJazz refuses to make an anonymous room
+        # (since 2026-11-29) and VK refuses every guest (error 960, since
+        # 2026-12-02). Put each back here and in localProviders together, the
+        # day it works again.
+        provider: [jitsi, mtslink, dion]
     # ai-generated: the `needs` list beyond gate-plan. The gate holds live
     # rooms, so a branch whose unit tests or lint already failed must not
     # take that slot: it cannot merge anyway. Waiting costs the two or three
@@ -401,7 +406,7 @@ jobs:
       - name: Run the gate, mobile flavour (olcrtc_lean build)
         # Its cells are owed to the report whatever the cli run did. The 60 m
         # budget covers this provider's mobile matrix — every load pair runs
-        # S1-S5 and S7 — with the slow SaluteJazz leg (a 300 s S0 measured):
+        # S1-S5 and S7 — with the slowest leg, SaluteJazz when named (a 300 s S0 measured):
         # 45 m minus the report margin cut a run at 2610 s mid-S4 (run
         # 36483073049).
         if: ${{ !cancelled() && steps.go.outcome == 'success' }}
