@@ -30,6 +30,10 @@ import (
 const (
 	testEvent = "ev-0001"
 	testSlug  = "abc-def-ghi"
+	// dionSwitchOnAnswer is the answer to screensharing_switch_on as DION
+	// names it, spelled out here so the fake does not follow the package's
+	// constant.
+	dionSwitchOnAnswer = "server:response:your_screensharing_switch_on"
 )
 
 type rec struct {
@@ -225,7 +229,7 @@ func (f *fakeDion) serveSocket(c *websocket.Conn) {
 			}
 			f.mu.Unlock()
 			if bad {
-				f.sendError(c, methodScreenOnRsp, 105, nil)
+				f.sendError(c, dionSwitchOnAnswer, 105, nil)
 			}
 		case methodSpeakersState:
 			f.mu.Lock()
@@ -1183,9 +1187,9 @@ func TestServerSwitchesOnAgainUntilConfirmed(t *testing.T) {
 	s, _ := newSession(t, f.config(true))
 	connect(t, s)
 	within(t, 5*time.Second, "switch_on repeated", func() bool { return f.count(methodScreenOn) >= 3 })
-	if f.count(methodScreenQuality) < 3 {
-		t.Errorf("%d quality changes with %d switch_on", f.count(methodScreenQuality), f.count(methodScreenOn))
-	}
+	// The quality change is the frame after its switch_on: wait for it, a read
+	// between the two frames is not a missing one.
+	within(t, 5*time.Second, "a quality change with each switch_on", func() bool { return f.count(methodScreenQuality) >= 3 })
 
 	// Confirmed: it stops. Then an answer that stops naming it brings it back.
 	f.mu.Lock()
@@ -1220,12 +1224,39 @@ func TestServerSwitchesOnAgainWhenTheCallRefuses(t *testing.T) {
 	within(t, 5*time.Second, "switch_on retried after the refusal", func() bool { return f.count(methodScreenOn) >= 2 })
 }
 
+// While a lost server is still named as the sharer, DION refuses every
+// switch_on (104, for up to 15 s). The refusal's retry and the speakers poll's
+// own re-send share one pace: never two switch_on within a retry period.
+func TestServerSwitchOnKeepsOnePaceWhileRefused(t *testing.T) {
+	fast(t)
+	f := newFakeDion(t)
+	f.switchErr = 1 << 20
+	f.speakers = ghostSharer
+	s, _ := newSession(t, f.config(true))
+	connect(t, s)
+	within(t, 5*time.Second, "the first switch_on", func() bool { return f.count(methodScreenOn) > 0 })
+	window := 20 * screenRetry
+	time.Sleep(window)
+	rs := f.all(methodScreenOn)
+	if limit := int(window/screenRetry) + 2; len(rs) > limit {
+		t.Fatalf("%d switch_on in %s, want at most %d (one a retry period)", len(rs), window, limit)
+	}
+	for i := 1; i < len(rs); i++ {
+		if gap := rs[i].at.Sub(rs[i-1].at); gap < screenRetry-10*time.Millisecond {
+			t.Fatalf("switch_on %d of %d came %s after the one before, want at least %s", i, len(rs), gap, screenRetry)
+		}
+	}
+	if len(rs) < 5 {
+		t.Fatalf("only %d switch_on in %s: the refusals stopped the asking", len(rs), window)
+	}
+}
+
 func TestSwitchOnRefusalDecodes(t *testing.T) {
-	ev := decodeFrame(frame{Method: methodScreenOnRsp, Error: &rpcError{Code: 105}})
-	if r, ok := ev.(screenSwitchResult); !ok || r.Code != 105 {
+	ev := decodeFrame(frame{Method: dionSwitchOnAnswer, Error: &rpcError{Code: 104}})
+	if r, ok := ev.(screenSwitchResult); !ok || r.Code != 104 {
 		t.Fatalf("%+v", ev)
 	}
-	if r, ok := decodeFrame(frame{Method: methodScreenOnRsp}).(screenSwitchResult); !ok || r.Code != 0 {
+	if r, ok := decodeFrame(frame{Method: dionSwitchOnAnswer}).(screenSwitchResult); !ok || r.Code != 0 {
 		t.Fatal("an answer without error must decode as ok")
 	}
 }
