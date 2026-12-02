@@ -610,8 +610,16 @@ func TestDefaultProvidersAreEveryOneTheLocalTargetCarries(t *testing.T) {
 			t.Fatalf("%s is in the default run but carries no transport", p)
 		}
 	}
-	if !slices.Contains(localProviders(), "salutejazz") {
-		t.Fatal("salutejazz is not in the default run")
+	// SaluteJazz (anonymous rooms refused since 2026-11-29) and VK Calls
+	// (every guest refused since 2026-12-02) cannot pass: out of the walk,
+	// still carried and walked when named.
+	for _, out := range []string{"salutejazz", "vkcalls"} {
+		if slices.Contains(localProviders(), out) {
+			t.Fatalf("default run still has %s, whose cells can only fail today", out)
+		}
+		if transportsOf(out) == nil {
+			t.Fatalf("%s is no longer carried", out)
+		}
 	}
 }
 
