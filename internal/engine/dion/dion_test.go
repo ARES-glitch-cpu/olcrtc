@@ -1187,9 +1187,9 @@ func TestServerSwitchesOnAgainUntilConfirmed(t *testing.T) {
 	s, _ := newSession(t, f.config(true))
 	connect(t, s)
 	within(t, 5*time.Second, "switch_on repeated", func() bool { return f.count(methodScreenOn) >= 3 })
-	if f.count(methodScreenQuality) < 3 {
-		t.Errorf("%d quality changes with %d switch_on", f.count(methodScreenQuality), f.count(methodScreenOn))
-	}
+	// The quality change is the frame after its switch_on: wait for it, a read
+	// between the two frames is not a missing one.
+	within(t, 5*time.Second, "a quality change with each switch_on", func() bool { return f.count(methodScreenQuality) >= 3 })
 
 	// Confirmed: it stops. Then an answer that stops naming it brings it back.
 	f.mu.Lock()
