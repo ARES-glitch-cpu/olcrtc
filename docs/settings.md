@@ -16,17 +16,22 @@
 
 ## Compatibility matrix
 
-| Transport | telemost | wbstream | jitsi | salutejazz | vkcalls | mtslink |
-|-----------|:--------:|:--------:|:-----:|:----------:|:-------:|:-------:|
-| datachannel | - | ~ | + | + | - | - |
-| vp8channel | + | + | + | - | + | + |
-| seichannel | - | + | + | - | - | - |
-| videochannel | + | + | + | - | - | - |
+| Transport | telemost | wbstream | jitsi | salutejazz | vkcalls | mtslink | dion |
+|-----------|:--------:|:--------:|:-----:|:----------:|:-------:|:-------:|:----:|
+| datachannel | - | ~ | + | + | - | - | - |
+| vp8channel | + | + | + | - | + | + | + |
+| seichannel | - | + | + | - | - | - | - |
+| videochannel | + | + | + | - | - | - | - |
 
 `mtslink` carries vp8channel alone, and not as VP8: MTS Link's SFU relays no
 data between guests and forwards VP9 and H264 only, so the transport dresses
 its frames as VP9 there (each opens with a real VP9 keyframe, which is what
 the SFU forwards from) - 15 Mbit/s down and 16 up at the release gate.
+
+`dion` carries vp8channel alone: DION carries VP8 video, and the server
+publishes its stream as a screen share, the client as a camera. DION ends a
+call about every 90 minutes, sometimes sooner; the engine rejoins at once and
+connections through it break for a few seconds then.
 
 
 `salutejazz` carries bytes on the room's data channels only: it exchanges no

@@ -73,7 +73,10 @@ type Config struct {
 	// ignore single-peer broadcast frames until the remote has addressed this
 	// session's local epoch.
 	RequireTargetedPeer bool
-	Refresh             func(ctx context.Context) (Credentials, error)
+	// ServerSide is true when the transport above serves many peers (the
+	// server end); false for the client end.
+	ServerSide bool
+	Refresh    func(ctx context.Context) (Credentials, error)
 }
 
 // Session is the engine-level runtime handle. It is shaped to match what

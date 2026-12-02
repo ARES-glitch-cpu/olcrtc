@@ -33,7 +33,7 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 ```
 
 - `-olcrtc.gate-dry` печатает план, по id ячейки на строку, и ничего не запускает. На локальной цели ему не нужны ни комнаты, ни токен; цели link ссылка нужна и здесь, потому что план берёт пару из неё.
-- Для Jitsi и SaluteJazz секреты не нужны. Для Telemost, VK Calls и MTS Link нужны заранее созданные комнаты; для WB Stream, который идёт только когда назван, - комнаты и токен аккаунта: см. [Комнаты и секреты](#комнаты-и-секреты). Передавайте их через окружение, например из файла вне репозитория (`set -a; . ~/gate.env; set +a`), а не в командной строке.
+- Для Jitsi и SaluteJazz секреты не нужны. Для Telemost, VK Calls, MTS Link и DION нужны заранее созданные комнаты; для WB Stream, который идёт только когда назван, - комнаты и токен аккаунта: см. [Комнаты и секреты](#комнаты-и-секреты). Передавайте их через окружение, например из файла вне репозитория (`set -a; . ~/gate.env; set +a`), а не в командной строке.
 - Локальная цель собирает `cmd/olcrtc` с `-tags olcrtc_testhooks`, поэтому `go` должен быть в `PATH`.
 - Прогон заканчивается за 90 с до дедлайна `go test`, чтобы отчёт записался и тогда, когда время вышло; ячейки, до которых он не дошёл, проваливаются как не выполненные. Давайте `-timeout` с большим запасом: стандартные 10 м обрезают почти любой прогон. `-timeout`, после которого остаётся не больше 90 с, отклоняется.
 - Против ноды флота: `-olcrtc.gate-target=link` и ссылка `olcrtc://` в `OLCRTC_GATE_LINK`. Сервер там свой у ноды; нагрузка идёт на публичные URL (`-olcrtc.gate-link-small`, `-olcrtc.gate-link-big`, `-olcrtc.gate-link-sink`), а логи прогон не пишет.
@@ -45,12 +45,13 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 | `-olcrtc.gate` | выключен | запуск гейта |
 | `-olcrtc.gate-target` | `local` | `local`: дочерний сервер на каждую пару; `link`: сервер за ссылкой `olcrtc://` |
 | `-olcrtc.gate-dir` | `gate-artifacts` | куда пишутся отчёт и очищенные логи; относительный путь считается от корня модуля |
-| `-olcrtc.gate-providers` | `jitsi,mtslink,salutejazz,vkcalls` | провайдеры локальной цели, по очереди. `wbstream`, `telemost` и `max` поддерживаются, но в умолчание не входят, и каждый идёт только когда назван: WB Stream 10.10.2026 закрыл бету для всех, кроме своих сотрудников, и на каждый вход отвечает 401, ретранслятор Telemost режет любой опубликованный трек до струйки (#58), а аккаунт MAX, которым входит пара, заблокирован (19.10.2026) |
+| `-olcrtc.gate-providers` | `jitsi,mtslink,salutejazz,vkcalls,dion` | провайдеры локальной цели, по очереди. `wbstream`, `telemost` и `max` поддерживаются, но в умолчание не входят, и каждый идёт только когда назван: WB Stream 10.10.2026 закрыл бету для всех, кроме своих сотрудников, и на каждый вход отвечает 401, ретранслятор Telemost режет любой опубликованный трек до струйки (#58), а аккаунт MAX, которым входит пара, заблокирован (19.10.2026) |
 | `-olcrtc.gate-transports` | `datachannel,seichannel,vp8channel` | транспорты локальной цели, см. [Пары](#пары); `videochannel` запускается, только если его назвать |
 | `-olcrtc.gate-clients` | свой для сборки | `cli` в обычной сборке, `mobile` в сборке `olcrtc_lean`, один вариант на процесс |
 | `-olcrtc.gate-telemost-rooms` | пусто | пул Telemost; иначе `OLCRTC_GATE_TELEMOST_ROOMS` |
 | `-olcrtc.gate-vkcalls-rooms` | пусто | пул VK Calls, ссылки на комнаты; иначе `OLCRTC_GATE_VKCALLS_ROOMS` |
 | `-olcrtc.gate-mtslink-rooms` | пусто | пул MTS Link, ссылки на вход в мероприятие; иначе `OLCRTC_GATE_MTSLINK_ROOMS` |
+| `-olcrtc.gate-dion-rooms` | пусто | пул DION, ссылки на вход (https://dion.vc/event/<slug>); иначе `OLCRTC_GATE_DION_ROOMS` |
 | `-olcrtc.gate-max-rooms` | пусто | пул max, ссылки на вход (max.ru/joincall/&#x200b;*); иначе `OLCRTC_GATE_MAX_ROOMS` |
 | `-olcrtc.gate-wbstream-rooms` | пусто | пул WB Stream; иначе `OLCRTC_GATE_WBSTREAM_ROOMS` |
 | `-olcrtc.gate-jitsi-hosts` | пусто | хосты Jitsi вместо списка инстансов; иначе `OLCRTC_GATE_JITSI_HOSTS` |
@@ -71,6 +72,7 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 | `OLCRTC_GATE_TELEMOST_ROOMS` | пул Telemost, если его флаг пуст |
 | `OLCRTC_GATE_VKCALLS_ROOMS` | пул VK Calls, если его флаг пуст |
 | `OLCRTC_GATE_MTSLINK_ROOMS` | пул MTS Link, если его флаг пуст |
+| `OLCRTC_GATE_DION_ROOMS` | пул DION, если его флаг пуст |
 | `OLCRTC_GATE_MAX_ROOMS` | пул max, если его флаг пуст |
 | `OLCRTC_GATE_MAX_KEYS` | две calls-сессии пары max через запятую, первой - серверная; две стороны движка - две личности, иначе дедуп SFU по uid разрывает пару |
 | `OLCRTC_GATE_WBSTREAM_ROOMS` | пул WB Stream, если его флаг пуст |
@@ -101,6 +103,7 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 | Telemost | URL с `http://` или URL без схемы | тот же URL с `https://` |
 | VK Calls | `https://vk.ru/call/join/<id>` | ссылка как есть |
 | MTS Link | `https://my.mts-link.ru/j/<owner>/<event>` | ссылка как есть |
+| DION | `https://dion.vc/event/<slug>`, голый `<slug>` или `dion://<slug>` | запись как есть |
 | WB Stream | `<id>` | `<id>` |
 | WB Stream | `https://stream.wb.ru/room/<id>`, со схемой или без | `<id>`, последний сегмент пути; query и fragment отбрасываются |
 
@@ -112,6 +115,7 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 |---|---|---|---|
 | `GATE_TELEMOST_ROOMS` | да | `OLCRTC_GATE_TELEMOST_ROOMS` | пул Telemost: id или URL комнат |
 | `GATE_MTSLINK_ROOMS` | да | `OLCRTC_GATE_MTSLINK_ROOMS` | пул MTS Link: ссылки на вход (https://my.mts-link.ru/j/<owner>/<event>) в постоянные встречи. В дефолтном обходе с 11.10.2026, после live-валидации движка |
+| `GATE_DION_ROOMS` | да | `OLCRTC_GATE_DION_ROOMS` | пул DION: ссылки на вход (https://dion.vc/event/<slug>) в видеовстречи DION; голый slug или `dion://<slug>` тоже читаются. В дефолтном обходе |
 | `GATE_MAX_ROOMS` | да | `OLCRTC_GATE_MAX_ROOMS` | пул max: ссылки на вход (max.ru/joincall/*), создаёт браузер аккаунта. Читается, когда провайдер `max` назван в `-olcrtc.gate-providers`; в дефолтном обходе с 18.10.2026, после живого замера carrier'а |
 | `GATE_MAX_KEYS` | да | `OLCRTC_GATE_MAX_KEYS` | две calls-сессии пары max (первой — серверная). Живут 20+ часов; обновляются как прочие аккаунтные секреты |
 | `GATE_WBSTREAM_ROOMS` | нет | `OLCRTC_GATE_WBSTREAM_ROOMS` | пул WB Stream: id или URL комнат. Читается, когда `wbstream` назван в `-olcrtc.gate-providers` |
@@ -132,6 +136,7 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 | `wbstream` | `vp8channel`, `videochannel`, `seichannel` (гости WB не могут публиковать data) |
 | `vkcalls` | `vp8channel`, `videochannel` (SFU не мостит data между гостями) |
 | `mtslink` | `vp8channel` (SFU не передаёт data между гостями и пересылает VP9 и H264, но не VP8: `vp8channel` одевает свои кадры в VP9, остальные видеотранспорты публикуют то, что он не берёт) |
+| `dion` | `vp8channel` (гость DION получает только медиа, поэтому data-канала нет; дорожка движка - vp8channel) |
 | `salutejazz` | `datachannel` (Сбер пускает гостя только в data-каналы комнаты, никогда в медиадорожку) |
 | `max` | `datachannel` (канал «datagram» P2P-пары - замеренная полоса: 2,7-5,7 Мбит/с вверх, 777 кбит/с вниз через SFU-relay комнаты; на медиадорожку от нас собеседник не отвечает, поэтому видеотранспортов нет) |
 
@@ -159,7 +164,7 @@ go test -count=1 -tags olcrtc_lean -timeout 45m ./internal/gate -run '^TestGate$
 | S6 | late server bridge | новый сервер, у которого bridge Jitsi открывается на 3 с позже, затем такой же с опозданием на 8 с (olcbox#22) | клиент готов не раньше задержки (это доказывает, что bridge опоздал) и в пределах задержки плюс бюджет handshake | локальная цель, `jitsi/datachannel`, оба варианта |
 | S7 | phone memory | пик heap и RSS от начала S2 до конца S4 над базой, снятой до старта клиента; горутины до S1 и в конце S4 | `heap_growth_bytes`, `rss_growth_bytes`, `goroutine_growth` | нагрузочные пары, `mobile` |
 
-Нагрузочные пары - `jitsi/datachannel`, `mtslink/vp8channel`, `salutejazz/datachannel` и `vkcalls/vp8channel` (и `telemost/vp8channel`, `max/datachannel` и `wbstream/vp8channel`, когда их назвали) у локальной цели, пара ссылки у цели link. Большая загрузка - `-olcrtc.gate-big-mb` MiB. Сценарии одного клиента идут по порядку в одном туннеле. S6 задерживает bridge через `OLCRTC_TEST_BRIDGE_DELAY`, который читает только сервер, собранный с `olcrtc_testhooks`; в релизной сборке такого хука нет. Такой сервер читает и `OLCRTC_TEST_PROVIDER_DROP_AFTER`, длительность Go: через столько после входа в комнату он один раз роняет провайдера и пересобирает его, как при обрыве соединения ретранслятором (olcrtc#19). Ни один сценарий её не задаёт: сервер берёт её из окружения прогона. Кроме того, локальная цель запускает каждый сервер с `OLCRTC_TEST_ALLOW_PRIVATE_TARGETS=1`: origin, с которого качает клиент, живёт на loopback, а такие цели политика исходящих соединений сервера запрещает, и снимает её ради него только такой сервер.
+Нагрузочные пары - `jitsi/datachannel`, `mtslink/vp8channel`, `dion/vp8channel`, `salutejazz/datachannel` и `vkcalls/vp8channel` (и `telemost/vp8channel`, `max/datachannel` и `wbstream/vp8channel`, когда их назвали) у локальной цели, пара ссылки у цели link. Большая загрузка - `-olcrtc.gate-big-mb` MiB. Сценарии одного клиента идут по порядку в одном туннеле. S6 задерживает bridge через `OLCRTC_TEST_BRIDGE_DELAY`, который читает только сервер, собранный с `olcrtc_testhooks`; в релизной сборке такого хука нет. Такой сервер читает и `OLCRTC_TEST_PROVIDER_DROP_AFTER`, длительность Go: через столько после входа в комнату он один раз роняет провайдера и пересобирает его, как при обрыве соединения ретранслятором (olcrtc#19). Ни один сценарий её не задаёт: сервер берёт её из окружения прогона. Кроме того, локальная цель запускает каждый сервер с `OLCRTC_TEST_ALLOW_PRIVATE_TARGETS=1`: origin, с которого качает клиент, живёт на loopback, а такие цели политика исходящих соединений сервера запрещает, и снимает её ради него только такой сервер.
 
 У ячейки 5 мин, у S2 и S3 - 10. Сервер, который не поднялся, получает ещё одну попытку через 30 с (без токена или без комнаты в пуле повтора нет), затем его ячейки проваливаются с причиной и последней строкой лога сервера, обычно ответом провайдера; ячейки клиента, который не поднялся, тоже проваливаются. Ячейки не перезапускаются: сбой под нагрузкой - это находка.
 

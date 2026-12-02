@@ -58,3 +58,16 @@ func TestMtsLinkRegistered(t *testing.T) {
 		t.Errorf("engine.Available() = %v, want it to contain %q", got, "mtslink")
 	}
 }
+
+// dion rides the same guarantee: auth provider and engine wired in every
+// build, the lean one included.
+func TestDionRegistered(t *testing.T) {
+	builtin.RegisterDefaults()
+
+	if got := builtin.Available(); !slices.Contains(got, "dion") {
+		t.Errorf("builtin.Available() = %v, want it to contain %q", got, "dion")
+	}
+	if got := engine.Available(); !slices.Contains(got, "dion") {
+		t.Errorf("engine.Available() = %v, want it to contain %q", got, "dion")
+	}
+}

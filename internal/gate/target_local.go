@@ -69,6 +69,7 @@ const (
 	providerJitsi      = "jitsi"
 	providerTelemost   = "telemost"
 	providerMTSLink    = "mtslink"
+	providerDion       = "dion"
 	providerVKCalls    = "vkcalls"
 	providerWBStream   = "wbstream"
 	providerSaluteJazz = "salutejazz"
@@ -117,7 +118,7 @@ const (
 //
 // ai-generated: Telemost and MAX left out of the default walk.
 func localProviders() []string {
-	return []string{providerJitsi, providerMTSLink, providerSaluteJazz, providerVKCalls}
+	return []string{providerJitsi, providerMTSLink, providerSaluteJazz, providerVKCalls, providerDion}
 }
 
 // transportsOf is which transports a provider carries (amendment A1, the
@@ -144,6 +145,9 @@ func transportsOf(provider string) []string {
 		// never VP8: vp8channel dresses its frames for it, the other video
 		// transports publish what it does not take.
 		return []string{transportVP8}
+	case providerDion:
+		// DION's guests get media only, and the engine's lane is vp8channel.
+		return []string{transportVP8}
 	case providerSaluteJazz:
 		return []string{transportData}
 	case providerMAX:
@@ -169,6 +173,7 @@ type LocalOptions struct {
 	WBStreamRooms []string // pool: bare ids or room URLs
 	VKCallsRooms  []string // pool: VK Calls join links
 	MTSLinkRooms  []string // pool: MTS Link event join links
+	DionRooms     []string // pool: DION join links (https://dion.vc/event/<slug>)
 	// WBStreamToken is the WB account token the server joins with; the
 	// client stays a guest, as the app is. From EnvWBStreamToken.
 	WBStreamToken string
@@ -422,13 +427,15 @@ func (t *LocalTarget) room(ctx context.Context, provider string) (string, error)
 
 // linkPool is the pool of a provider whose entries are join links its auth
 // provider reads as they are: vk.ru/vk.com /call/join/<id>,
-// my.mts-link.ru/j/<owner>/<event>, max.ru/joincall/<hash>.
+// my.mts-link.ru/j/<owner>/<event>, dion.vc/event/<slug>, max.ru/joincall/<hash>.
 func (t *LocalTarget) linkPool(provider string) ([]string, bool) {
 	switch provider {
 	case providerVKCalls:
 		return t.opts.VKCallsRooms, true
 	case providerMTSLink:
 		return t.opts.MTSLinkRooms, true
+	case providerDion:
+		return t.opts.DionRooms, true
 	case providerMAX:
 		return t.opts.MaxRooms, true
 	default:

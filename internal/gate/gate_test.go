@@ -36,6 +36,7 @@ const (
 	envWBStreamRooms = "OLCRTC_GATE_WBSTREAM_ROOMS"
 	envVKCallsRooms  = "OLCRTC_GATE_VKCALLS_ROOMS"
 	envMTSLinkRooms  = "OLCRTC_GATE_MTSLINK_ROOMS"
+	envDionRooms     = "OLCRTC_GATE_DION_ROOMS"
 	envMaxRooms      = "OLCRTC_GATE_MAX_ROOMS"
 	envJitsiHosts    = "OLCRTC_GATE_JITSI_HOSTS"
 	envEngineCommit  = "OLCRTC_GATE_ENGINE_COMMIT"
@@ -95,6 +96,8 @@ var (
 		"VK Calls room pool, comma-separated join links; else "+envVKCallsRooms)
 	gateMTSLink = flag.String("olcrtc.gate-mtslink-rooms", "",
 		"MTS Link room pool, comma-separated event join links; else "+envMTSLinkRooms)
+	gateDion = flag.String("olcrtc.gate-dion-rooms", "",
+		"DION room pool, comma-separated join links (https://dion.vc/event/<slug>); else "+envDionRooms)
 	gateMaxRooms = flag.String("olcrtc.gate-max-rooms", "",
 		"max room pool, comma-separated join links (max.ru/joincall/<hash>); else "+envMaxRooms)
 	gateJitsiHosts = flag.String("olcrtc.gate-jitsi-hosts", "",
@@ -363,6 +366,7 @@ func localTarget(t *testing.T, root, dtlsProfile string, dry bool) (*LocalTarget
 		WBStreamRooms: listOf(*gateWBStream, os.Getenv(envWBStreamRooms)),
 		VKCallsRooms:  listOf(*gateVKCalls, os.Getenv(envVKCallsRooms)),
 		MTSLinkRooms:  listOf(*gateMTSLink, os.Getenv(envMTSLinkRooms)),
+		DionRooms:     listOf(*gateDion, os.Getenv(envDionRooms)),
 		MaxRooms:      listOf(*gateMaxRooms, os.Getenv(envMaxRooms)),
 		// ai-generated: trimmed as the WB token is, one stray line break
 		// and the pair joins under half a key.
