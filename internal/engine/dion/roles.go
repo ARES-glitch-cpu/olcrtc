@@ -65,6 +65,8 @@ type generation struct {
 	camOK map[string]bool
 	// screenSharing (server): a speakers answer named this join as the sharer.
 	screenSharing bool
+	// lastSwitch (server): when this join last sent screensharing_switch_on.
+	lastSwitch time.Time
 	// everConfirmed: the call named this join the sharer at least once;
 	// dropLogged: its dropping the share afterwards has been logged.
 	everConfirmed, dropLogged bool
@@ -923,8 +925,17 @@ func (g *generation) videoInStats() []clientStatVideoIn {
 
 // --- the server's screen share ------------------------------------------------
 
-// switchOn asks the call to show this join's screen share.
+// switchOn asks the call to show this join's screen share. The speakers poll
+// and a refusal's retry both ask here and share one pace: two switch_on are
+// never closer than a retry period, so refusals do not multiply the asking.
 func (g *generation) switchOn() {
+	g.mu.Lock()
+	if !g.lastSwitch.IsZero() && time.Since(g.lastSwitch) < g.retry {
+		g.mu.Unlock()
+		return
+	}
+	g.lastSwitch = time.Now()
+	g.mu.Unlock()
 	g.try("screensharing_switch_on", g.sig.screenShareOn)
 	g.try("screensharing_quality_change", func() error { return g.sig.screenShareQuality("good") })
 }

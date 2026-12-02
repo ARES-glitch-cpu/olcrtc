@@ -51,7 +51,7 @@ const (
 	methodScreenOn      = "client:request:screensharing_switch_on"
 	methodScreenQuality = "client:request:screensharing_quality_change"
 	methodScreenOff     = "client:request:screensharing_switch_off"
-	methodScreenOnRsp   = "server:response:screensharing_switch_on"
+	methodScreenOnRsp   = "server:response:your_screensharing_switch_on"
 
 	productVersion      = "6.14.0"
 	subscriptionVersion = "2.0"
