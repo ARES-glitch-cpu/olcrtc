@@ -42,16 +42,38 @@ func TestMobileClientRefusesABadEndpointBeforeStarting(t *testing.T) {
 	}
 }
 
-// The runtime logs at debug, as the server does (its YAML says debug: true).
+// A DION cell's runtime logs at debug, as the server does (its YAML says
+// debug: true).
 func TestMobileClientRunsWithDebug(t *testing.T) {
 	logger.SetVerbose(false)
 	t.Cleanup(func() { logger.SetVerbose(false) })
-	if err := configureMobile(mobile.New(), fakeEndpoint("jitsi", "datachannel")); err != nil {
+	ep := fakeEndpoint("dion", "vp8channel")
+	ep.Room = "abc-def-ghi"
+	release, err := configureMobile(mobile.New(), ep)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if !logger.IsVerbose() {
-		t.Fatal("the mobile runtime is configured without debug")
+		t.Fatal("the dion mobile runtime is configured without debug")
 	}
+	release()
+	if logger.IsVerbose() {
+		t.Fatal("the release left debug on")
+	}
+}
+
+// Every other provider's runtime is configured as it was before the trace.
+func TestMobileClientConfiguresOtherProvidersWithoutDebug(t *testing.T) {
+	logger.SetVerbose(false)
+	t.Cleanup(func() { logger.SetVerbose(false) })
+	release, err := configureMobile(mobile.New(), fakeEndpoint("jitsi", "datachannel"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if logger.IsVerbose() {
+		t.Fatal("a jitsi mobile runtime is configured with debug")
+	}
+	release()
 }
 
 func TestFreePortIsOneNobodyHolds(t *testing.T) {

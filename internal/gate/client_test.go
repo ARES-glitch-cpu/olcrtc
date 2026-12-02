@@ -122,12 +122,9 @@ func TestCLIClientStartReturnsTheListenerAndStopEndsTheRun(t *testing.T) {
 	within(t, time.Second, "a second Stop", tun.Stop)
 }
 
-// The client logs at debug, as the server does (its YAML says debug: true):
-// a red cell's <flavour>-start.log then carries the engine's debug lines.
-func TestCLIClientRunsWithDebug(t *testing.T) {
-	logger.SetVerbose(false)
-	t.Cleanup(func() { logger.SetVerbose(false) })
-	var verbose atomic.Bool
+// debugCLI is a cli flavour whose run notes whether the logger was at debug
+// while it ran.
+func debugCLI(verbose *atomic.Bool) cliClient {
 	c := fakeCLI(func(ctx context.Context, _ client.Config, onReady func(string)) error {
 		verbose.Store(logger.IsVerbose())
 		onReady("127.0.0.1:1080")
@@ -135,13 +132,81 @@ func TestCLIClientRunsWithDebug(t *testing.T) {
 		return nil
 	})
 	c.start, c.stop = 5*time.Second, 5*time.Second
-	tun, err := c.Start(context.Background(), fakeEndpoint("dion", "vp8channel"))
+	return c
+}
+
+// A DION cell's client logs at debug, as the server does (its YAML says
+// debug: true): a red cell's <flavour>-start.log then carries DION's
+// signalling. The logger is process-wide, so Stop puts back what Start found.
+func TestCLIClientRunsWithDebug(t *testing.T) {
+	t.Cleanup(func() { logger.SetVerbose(false) })
+	for _, before := range []bool{false, true} {
+		logger.SetVerbose(before)
+		var verbose atomic.Bool
+		tun, err := debugCLI(&verbose).Start(context.Background(), fakeEndpoint("dion", "vp8channel"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		within(t, time.Second, "Stop", tun.Stop)
+		if !verbose.Load() {
+			t.Fatal("the dion cli client ran without debug")
+		}
+		if logger.IsVerbose() != before {
+			t.Fatalf("the dion cli client left debug %v, found it %v", logger.IsVerbose(), before)
+		}
+	}
+	// A start that fails puts it back too.
+	logger.SetVerbose(false)
+	c := fakeCLI(func(context.Context, client.Config, func(string)) error { return errors.New("refused") })
+	if _, err := c.Start(context.Background(), fakeEndpoint("dion", "vp8channel")); err == nil {
+		t.Fatal("a failed run started")
+	}
+	if logger.IsVerbose() {
+		t.Fatal("a failed dion start left debug on")
+	}
+}
+
+// Every other provider's client runs as it did before the trace: Jitsi's XMPP
+// layer logs whole stanzas at debug, which a mobile cell's memory check pays
+// for. Its client never touches the switch.
+func TestCLIClientRunsOtherProvidersAsFound(t *testing.T) {
+	t.Cleanup(func() { logger.SetVerbose(false) })
+	for _, before := range []bool{false, true} {
+		logger.SetVerbose(before)
+		var verbose atomic.Bool
+		tun, err := debugCLI(&verbose).Start(context.Background(), fakeEndpoint("jitsi", "datachannel"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		within(t, time.Second, "Stop", tun.Stop)
+		if verbose.Load() != before || logger.IsVerbose() != before {
+			t.Fatalf("a jitsi client ran with debug %v and left it %v, found it %v", verbose.Load(), logger.IsVerbose(), before)
+		}
+	}
+}
+
+// Two DION clients can run at once in one process (S6 starts one beside the
+// cell's own): debug holds until the last of them stops, whatever the order.
+func TestCLIClientDebugHoldsUntilTheLastDIONClientStops(t *testing.T) {
+	logger.SetVerbose(false)
+	t.Cleanup(func() { logger.SetVerbose(false) })
+	var a, b atomic.Bool
+	ep := fakeEndpoint("dion", "vp8channel")
+	first, err := debugCLI(&a).Start(context.Background(), ep)
 	if err != nil {
 		t.Fatal(err)
 	}
-	within(t, time.Second, "Stop", tun.Stop)
-	if !verbose.Load() {
-		t.Fatal("the cli client ran without debug")
+	second, err := debugCLI(&b).Start(context.Background(), ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	within(t, time.Second, "the first Stop", first.Stop)
+	if !logger.IsVerbose() {
+		t.Fatal("debug went off while a dion client still ran")
+	}
+	within(t, time.Second, "the second Stop", second.Stop)
+	if logger.IsVerbose() {
+		t.Fatal("debug stayed on after the last dion client stopped")
 	}
 }
 
