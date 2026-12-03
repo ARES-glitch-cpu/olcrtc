@@ -749,3 +749,27 @@ func TestValidateDionNeedsVP8Channel(t *testing.T) {
 		t.Fatalf("vp8channel: %v", err)
 	}
 }
+
+// Task 6's frames are bridge frames, and no other lane was measured over
+// Kontur Talk: only datachannel is accepted.
+func TestValidateKtalkNeedsDataChannel(t *testing.T) {
+	RegisterDefaults()
+	cfg := Config{
+		Mode: ModeSrv, Provider: "ktalk", RoomID: "acme.ktalk.ru/abcdefghijkl",
+		KeyHex:    "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+		DNSServer: "8.8.8.8:53",
+	}
+	for _, tr := range []string{"vp8channel", "seichannel", "videochannel"} {
+		if !slices.Contains(transport.Available(), tr) {
+			continue // not registered in this build (the lean flavour)
+		}
+		cfg.Transport = tr
+		if err := Validate(cfg); !errors.Is(err, ErrKtalkTransport) {
+			t.Fatalf("transport %s: err = %v, want ErrKtalkTransport", tr, err)
+		}
+	}
+	cfg.Transport = "datachannel"
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("datachannel: %v", err)
+	}
+}

@@ -52,7 +52,7 @@ Ready-made examples:
 | YAML path | Meaning |
 |---|---|
 | `mode` | `srv`, `cnc` or `gen` |
-| `auth.provider` | `jitsi`, `telemost`, `wbstream`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `none` |
+| `auth.provider` | `jitsi`, `telemost`, `wbstream`, `salutejazz`, `vkcalls`, `mtslink`, `dion`, `ktalk`, `none` |
 | `auth.token` | optional pre-issued provider account token |
 | `room.id` | room ID/URL for the chosen provider |
 | `room.channel` | optional channel ID for peer-routing scenarios |
@@ -287,7 +287,10 @@ cabinet and paste its join link (`https://my.mts-link.ru/j/<owner>/<event>`),
 which a guest enters with no organizer inside; for `dion` turn guest access
 on for a DION meeting and paste its link (`https://dion.vc/event/abc-def-ghi`,
 a bare slug or `dion://abc-def-ghi` also work): both ends join as guests, with
-no DION account or secret.
+no DION account or secret; for `ktalk` turn guest access on for a Kontur Talk
+room and paste its link (`https://acme.ktalk.ru/abcdefghijkl`, the space and
+the room written in lower case) with `transport: datachannel`: both ends join
+as guests, with no Kontur account or secret.
 
 A fresh VK room keeps its first participants in DIRECT topology: two alone
 never switch it, a third simultaneous participant does, and SERVER sticks

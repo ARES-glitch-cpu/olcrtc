@@ -93,6 +93,11 @@ func validateTransportRegistration(cfg Config) error {
 	if cfg.Provider == providerDion && cfg.Transport != transportVP8 {
 		return fmt.Errorf("%w: got %s", ErrDionTransport, cfg.Transport)
 	}
+	// Task 6's frames are bridge frames, and no other lane was measured over
+	// Kontur Talk.
+	if cfg.Provider == providerKtalk && cfg.Transport != transportData {
+		return fmt.Errorf("%w: got %s", ErrKtalkTransport, cfg.Transport)
+	}
 	return nil
 }
 
