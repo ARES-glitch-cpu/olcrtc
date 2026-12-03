@@ -101,7 +101,7 @@ func TestCIRequiresAndMasksTheDionPool(t *testing.T) {
 	for _, want := range []string{
 		"require GATE_DION_ROOMS ",
 		`done < <(entries "$GATE_DION_ROOMS")`,
-		"provider: [jitsi, mtslink, dion]",
+		"provider: [jitsi, mtslink, dion, ktalk]",
 	} {
 		if !strings.Contains(ci, want) {
 			t.Errorf("ci.yml lacks %q", want)

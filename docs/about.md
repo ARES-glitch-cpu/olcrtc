@@ -80,6 +80,7 @@ olcrtc client.yaml
 | `vkcalls` | `vkcalls` | VK Calls join link `https://vk.ru/call/join/<id>`; joins as an anonymous guest, no registration; video tracks only — the SFU bridges no arbitrary data channel |
 | `mtslink` | `mtslink` | MTS Link join link of an endless meeting, `https://my.mts-link.ru/j/<owner>/<event>`; joins as a guest, no registration; video tracks only, and the SFU forwards VP9 and H264 but no VP8, so `vp8channel` rides it dressed as VP9 |
 | `dion` | `dion` | DION meeting link `https://dion.vc/event/abc-def-ghi` (also a bare slug or `dion://abc-def-ghi`) with guest access on; joins as a guest, no registration; video tracks only, so `vp8channel` alone |
+| `ktalk` | `jitsi` | Kontur Talk room link `https://acme.ktalk.ru/abcdefghijkl` (the space and the room in lower case); joins as a guest, no registration; the Jitsi engine carries it, over `datachannel` alone |
 | `none` | set in `engine.name` | direct engine mode with `engine.url` and `engine.token`, separate registration |
 
 The same name is used in Go configs, logs, flags and tests: `Provider` in Go and `auth.provider` in YAML.

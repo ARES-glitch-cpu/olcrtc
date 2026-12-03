@@ -262,7 +262,10 @@ func newEnv(o Options, pair Pair, client Client, ep Endpoint, dir string, sample
 		Target: o.Target, Pair: pair, Client: client, Endpoint: ep, Load: o.Target.Load(),
 		Sampler: sampler, Dir: dir, Logf: o.Logf, Thresholds: o.Thresholds.For(pair.Provider),
 	}
-	if _, local := o.Target.(*LocalTarget); local {
+	if lt, local := o.Target.(*LocalTarget); local {
+		env.RelayClient = func(ctx context.Context, ep Endpoint) (*Tunnel, string, error) {
+			return lt.startRelayClient(ctx, ep, dir)
+		}
 		env.Delayed = func(ctx context.Context, opt OpenOptions) (Endpoint, func(), error) {
 			sub := filepath.Join(dir, "delay-"+opt.BridgeDelay.String())
 			if err := os.MkdirAll(sub, artifactsPerm); err != nil {
