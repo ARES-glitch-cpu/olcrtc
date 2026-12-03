@@ -181,6 +181,9 @@ type Session struct {
 	localEpoch      atomic.Uint32
 	peerEpoch       atomic.Uint32
 	peerEndpoint    atomic.Pointer[string]
+	// peerEndpointListed is the latch (the pointer held in peerEndpoint) that
+	// the occupant list has named; see serverMissing.
+	peerEndpointListed atomic.Pointer[string]
 	// occupants stands in for the live session's endpoint list in tests;
 	// presenceEvery is the presence poll's period (zero: presencePoll).
 	occupants     func() []string

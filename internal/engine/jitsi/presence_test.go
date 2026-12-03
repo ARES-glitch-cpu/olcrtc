@@ -153,7 +153,10 @@ func TestNoLatchedPeerNoRejoin(t *testing.T) {
 	if r.answers.Load() != 0 {
 		t.Fatal("the watch read the room with nothing latched")
 	}
+	r.set(presenceServer, presenceClient)
 	latch(js, presenceServer)
+	r.polls(t, 2) // the latch is named by the list
+	r.set(presenceClient)
 	presenceWithin(t, presenceLong, "the watch fired once latched", func() bool { return reconnectQueued(js) })
 }
 
@@ -266,7 +269,7 @@ func TestConnectStartsThePresenceWatch(t *testing.T) {
 func TestALeaveDuringAReconnectIsDroppedAndLeavesTheClientWaiting(t *testing.T) {
 	buf := captureLogs(t)
 	r := &presenceRoom{}
-	r.set(presenceClient)
+	r.set(presenceServer, presenceClient)
 	js := newSilentSession(t)
 	js.SetShouldReconnect(func() bool { return true })
 	js.reconnecting.Store(true)
@@ -275,6 +278,8 @@ func TestALeaveDuringAReconnectIsDroppedAndLeavesTheClientWaiting(t *testing.T) 
 	js.occupants = r.occupants
 	latch(js, presenceServer)
 	js.goLaunch(js.watchPeerPresence)
+	r.polls(t, 2) // the server is named, then it leaves
+	r.set(presenceClient)
 	presenceWithin(t, presenceLong, "the latch cleared", func() bool { return js.peerEndpoint.Load() == nil })
 	time.Sleep(50 * time.Millisecond)
 	if reconnectQueued(js) {
@@ -285,5 +290,81 @@ func TestALeaveDuringAReconnectIsDroppedAndLeavesTheClientWaiting(t *testing.T) 
 	}
 	if !js.bridgeReady.Load() {
 		t.Fatal("the bridge was marked down by a dropped request")
+	}
+}
+
+// F1: an absence counts only once the latched endpoint has been seen in the
+// list since it was latched.
+
+func TestAListThatNeverNamesTheServerIsNeverALeave(t *testing.T) {
+	for name, names := range map[string][]string{
+		"empty":           nil,
+		"other endpoints": {presenceClient, "cli00001"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &presenceRoom{}
+			r.set(names...)
+			js := watchedClient(t, r, presenceServer, presenceTick)
+			r.polls(t, 4*presenceGoneAfter)
+			if reconnectQueued(js) {
+				t.Fatal("a reconnect was asked for a server the list never named")
+			}
+			if js.peerEndpoint.Load() == nil {
+				t.Fatal("the latch was cleared for a server the list never named")
+			}
+		})
+	}
+}
+
+func TestASeenServerThatLeavesAsksExactlyOnce(t *testing.T) {
+	r := &presenceRoom{}
+	r.set(presenceServer, presenceClient)
+	js := watchedClient(t, r, presenceServer, presenceTick)
+	r.polls(t, 2)
+	r.set(presenceClient)
+	presenceWithin(t, presenceLong, "a reconnect queued", func() bool { return reconnectQueued(js) })
+	// The latch is cleared with the request, so the watch reads nothing more
+	// and cannot ask again: the count of absent polls stays where it stopped.
+	if got := r.missing.Load(); got != presenceGoneAfter {
+		t.Fatalf("the leave took %d absent polls, want %d", got, presenceGoneAfter)
+	}
+	if reconnectQueued(js) {
+		t.Fatal("one leave asked more than once")
+	}
+	if js.peerEndpoint.Load() != nil {
+		t.Fatal("the latch was not cleared at the leave")
+	}
+}
+
+func TestANewLatchMustBeSeenBeforeItsAbsenceCounts(t *testing.T) {
+	const next = "srv00002"
+	r := &presenceRoom{}
+	r.set(presenceServer, presenceClient)
+	js := watchedClient(t, r, presenceServer, presenceTick)
+	r.polls(t, 2) // the first server is seen
+	latch(js, next)
+	r.polls(t, 4*presenceGoneAfter) // the list does not name it yet
+	if reconnectQueued(js) {
+		t.Fatal("an unseen new latch's absence counted")
+	}
+	r.set(presenceServer, next, presenceClient)
+	r.polls(t, 3)
+	r.set(presenceServer, presenceClient)
+	presenceWithin(t, presenceLong, "a reconnect after the new latch was seen and left", func() bool { return reconnectQueued(js) })
+}
+
+func TestTheSameEndpointLatchedAgainStartsUnseen(t *testing.T) {
+	r := &presenceRoom{}
+	r.set(presenceServer, presenceClient)
+	js := watchedClient(t, r, presenceServer, presenceTick)
+	r.polls(t, 2)
+	r.set(presenceClient)
+	presenceWithin(t, presenceLong, "the first reconnect", func() bool { return reconnectQueued(js) })
+	presenceWithin(t, presenceLong, "the bridge marked down", func() bool { return !js.bridgeReady.Load() })
+	js.bridgeReady.Store(true)
+	latch(js, presenceServer) // the same name, a new latch, still absent
+	r.polls(t, 4*presenceGoneAfter)
+	if reconnectQueued(js) {
+		t.Fatal("a second reconnect was asked from an empty list")
 	}
 }

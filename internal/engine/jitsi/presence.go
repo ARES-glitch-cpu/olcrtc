@@ -64,8 +64,12 @@ func (s *Session) watchPeerPresence() {
 }
 
 // serverMissing reports whether the room, as it can be read now, lacks the
-// latched server. A poll that cannot tell (no bridge, no latch, no live
-// session) says no.
+// latched server after having named it. A poll that cannot tell (no bridge,
+// no latch, no live session, a latch the list has not named yet) says no.
+//
+// "Named since it was latched" is kept as the identity of the latch's
+// pointer: every writer of peerEndpoint stores a new pointer or nil, so a
+// cleared, moved or renewed latch is unseen by construction.
 func (s *Session) serverMissing() bool {
 	if !s.bridgeReady.Load() {
 		return false
@@ -80,8 +84,13 @@ func (s *Session) serverMissing() bool {
 	}
 	for _, endpoint := range occupants {
 		if endpointName(endpoint) == *latched {
+			s.peerEndpointListed.Store(latched)
 			return false
 		}
 	}
-	return true
+	// The library keeps an occupant only when its address starts with the
+	// room's name exactly as the session holds it, and a server answers with
+	// the name lower-cased: for some rooms the list never names anybody. An
+	// absence therefore counts only for a latch the list has named.
+	return s.peerEndpointListed.Load() == latched
 }
