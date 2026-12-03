@@ -82,9 +82,10 @@ func TestASlowLegShrinksTheWindow(t *testing.T) {
 	}()
 	time.Sleep(4 * time.Second)
 	// The size follows the best rate the leg has shown times the horizon:
-	// about 30 kB/s x 3 s = 90 kB. It must have left its 64 KiB start (a window
-	// that never sizes stays there) and be under the cap; the tolerance is the
-	// rate the model's sleeps and the first intervals give.
+	// 30 000 B/s x 3 s = 90 000 bytes expected. Accepted: from 65 537 (one byte
+	// above the 65 536 start, which a window that never sizes keeps) to 196 607
+	// (one under the cap), that is 24 kB below to 106 kB above the expectation,
+	// room for the model's sleeps and the first rate intervals.
 	size := a.relayWins.Size("")
 	if size <= 64<<10 || size >= relayWindow || size < relayMinWindow {
 		t.Fatalf("the window toward a 30 kB/s leg is %d bytes, want above %d and under %d", size, 64<<10, relayWindow)
@@ -128,9 +129,15 @@ func TestASlowClientNeverHasMoreThanTheCapInFlightFromAServer(t *testing.T) {
 	m.slow("endpoint-b1", 200_000)
 	go sendFrames(t, to("endpoint-b1"), 1, relayTestLoad+1)
 	go sendFrames(t, to("endpoint-b2"), 1, relayTestLoad+1)
-	waitUntil(t, 20*time.Second, "the slow client held the other one", func() bool {
+	// The second client's leg is not slowed: its load arrives in a few
+	// seconds. A stream held behind the slow leg would need the ~15.7 s b1
+	// takes (3 MB at 200 kB/s), so the deadline is well under that.
+	waitUntil(t, 5*time.Second, "the slow client held the other one", func() bool {
 		return got2.count() == relayTestLoad+1
 	})
+	if n := got1.count(); n >= relayTestLoad+1 {
+		t.Fatalf("the slow client had all %d frames when the other client finished: it was not held while the other moved", n)
+	}
 	waitUntil(t, 60*time.Second, "the slow client never caught up", func() bool {
 		return got1.count() == relayTestLoad+1
 	})
