@@ -43,6 +43,18 @@ import (
 //     startLocalEpoch) every lane AND every stream is dropped; a server drops
 //     a peer's lane with its queue. ResetPeer changes no epoch and so keeps
 //     lanes and streams.
+//   - An idle lane. A server drops a peer's lane, with that peer's queue, once
+//     the queue has gone peerQueueIdle (one minute) untouched. The clock is the
+//     server's own SendTo to that peer (a data frame, an empty one, a smux
+//     ping; nothing the peer sends, and no broadcast, keepalive or window
+//     frame moves it), and the drop happens at the first pass of the server's
+//     sender after the minute, which any send to any peer starts. The next
+//     frame to that peer is numbered 1 under the same pair of epochs, which a
+//     receiver that kept its stream reads as a gap (a client reconnects). To
+//     never meet it a server must send that peer something numbered or not at
+//     least once a minute; the Go server's smux pings every client every 10 s
+//     (KeepAliveInterval), so its lanes are never idle. An implementation
+//     that cannot promise that must start a new sender epoch instead.
 //   - Size. A frame is at most bridgeMaxMessageSize (16384) bytes, so a body is
 //     at most 16367; the stream table holds maxPeerEpochs (256) streams.
 //   - Order on receive. A frame that is no valid OLR2 frame is dropped; a reset

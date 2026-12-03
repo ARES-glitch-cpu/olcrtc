@@ -656,3 +656,51 @@ func TestTheKeepaliveFrameIsUnsequencedAndCarriesTheKnownPeerEpoch(t *testing.T)
 		t.Fatalf("the first data frame after the keepalives is numbered %d, want 1", f.seq)
 	}
 }
+
+// F5: the "Wire rules" statement about an idle peer's lane. The clock is the
+// server's last send to that peer through SendTo; once the queue has been
+// untouched for peerQueueIdle a drain pass drops the lane with the queue, and
+// the next frame is numbered 1 under the same pair of epochs, which a
+// receiver that kept its stream reads as a gap.
+func TestAnIdlePeersLaneRestartsAtOneUnderTheSameEpochs(t *testing.T) {
+	const peer = "cli00001"
+	js, c := newModeSession(t, frameSequenced, true, serverEpoch)
+	js.peerEpochMu.Lock()
+	js.peerEpochs[peer] = clientEpoch
+	js.peerEpochMu.Unlock()
+	send := func() {
+		t.Helper()
+		if err := js.SendTo(peer, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		js.drainPeerQueues()
+	}
+	send()
+	send()
+	if sent := c.sentNow(); len(sent) != 2 {
+		t.Fatalf("%d frames went out, want 2", len(sent))
+	}
+	js.peerQueueMu.Lock()
+	js.peerQueues[peer].lastUsed = time.Now().Add(-2 * peerQueueIdle)
+	js.peerQueueMu.Unlock()
+	js.drainPeerQueues() // a pass with nothing to send reaps
+	js.seqMu.Lock()
+	lanes := len(js.seqOut)
+	js.seqMu.Unlock()
+	if lanes != 0 {
+		t.Fatalf("%d lanes survived an idle peer's reap", lanes)
+	}
+	send()
+	sent := c.sentNow()
+	if len(sent) != 3 {
+		t.Fatalf("%d frames went out, want 3", len(sent))
+	}
+	last, _ := parseSeqFrame(sent[2])
+	before, _ := parseSeqFrame(sent[1])
+	if before.seq != 2 {
+		t.Fatalf("the frame before the idle time is numbered %d, want 2", before.seq)
+	}
+	if last.seq != 1 || last.senderEpoch != before.senderEpoch || last.receiverEpoch != before.receiverEpoch {
+		t.Fatalf("the frame after it is %+v, want seq 1 under the epochs of %+v", last, before)
+	}
+}
