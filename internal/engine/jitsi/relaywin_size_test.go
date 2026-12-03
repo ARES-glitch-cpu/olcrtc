@@ -50,6 +50,12 @@ func TestASlowLegNeverHasMoreThanTheCapInFlight(t *testing.T) {
 	if peak := m.peakQueued("endpoint-b"); peak > 192<<10+relayTestFrame {
 		t.Fatalf("%d bytes were queued toward the slow leg at the most, want at most %d", peak, 192<<10+relayTestFrame)
 	}
+	// 200 kB/s carries the cap in under the horizon (3 s x 200 kB/s = 600 kB),
+	// so the window must have grown from its 64 KiB start to the cap: a window
+	// that never sizes would pass the bound above while staying small.
+	if size := a.relayWins.Size(""); size != 192<<10 {
+		t.Fatalf("the window toward a 200 kB/s leg is %d bytes, want the cap %d", size, 192<<10)
+	}
 	if n := m.dropped.Load(); n != 0 {
 		t.Fatalf("the relay dropped %d frames", n)
 	}
@@ -75,9 +81,13 @@ func TestASlowLegShrinksTheWindow(t *testing.T) {
 		}
 	}()
 	time.Sleep(4 * time.Second)
+	// The size follows the best rate the leg has shown times the horizon:
+	// about 30 kB/s x 3 s = 90 kB. It must have left its 64 KiB start (a window
+	// that never sizes stays there) and be under the cap; the tolerance is the
+	// rate the model's sleeps and the first intervals give.
 	size := a.relayWins.Size("")
-	if size >= relayWindow || size < relayMinWindow {
-		t.Fatalf("the window toward a 30 kB/s leg is %d bytes, want from %d up to under %d", size, relayMinWindow, relayWindow)
+	if size <= 64<<10 || size >= relayWindow || size < relayMinWindow {
+		t.Fatalf("the window toward a 30 kB/s leg is %d bytes, want above %d and under %d", size, 64<<10, relayWindow)
 	}
 }
 
@@ -93,5 +103,46 @@ func TestTheFixedWindowHookRestoresTheOldWindow(t *testing.T) {
 	}
 	if got := js.relayWins.Size(""); got != 524288 {
 		t.Fatalf("a window is %d bytes, want 524288", got)
+	}
+}
+
+// The same bound in peer mode, where a server's downloads go: toward the
+// client whose leg is slowed no more than the cap is ever in flight, nothing
+// is dropped or reordered, and the client beside it is not held by it.
+func TestASlowClientNeverHasMoreThanTheCapInFlightFromAServer(t *testing.T) {
+	m := newRelayModel(t)
+	var got1, got2 seqLog
+	srv, _, _ := joinServerTwoClients(t, m, &got1, &got2)
+	to := func(peer string) func([]byte) error {
+		return func(frame []byte) error { return srv.SendTo(peer, frame) }
+	}
+	sendFrames(t, to("endpoint-b1"), 0, 1)
+	sendFrames(t, to("endpoint-b2"), 0, 1)
+	waitUntil(t, 2*time.Second, "the first frames never arrived", func() bool {
+		return got1.count() == 1 && got2.count() == 1
+	})
+	waitUntil(t, 2*time.Second, "the server's windows never turned on", func() bool {
+		return relayActive(srv, "endpoint-b1") && relayActive(srv, "endpoint-b2")
+	})
+
+	m.slow("endpoint-b1", 200_000)
+	go sendFrames(t, to("endpoint-b1"), 1, relayTestLoad+1)
+	go sendFrames(t, to("endpoint-b2"), 1, relayTestLoad+1)
+	waitUntil(t, 20*time.Second, "the slow client held the other one", func() bool {
+		return got2.count() == relayTestLoad+1
+	})
+	waitUntil(t, 60*time.Second, "the slow client never caught up", func() bool {
+		return got1.count() == relayTestLoad+1
+	})
+	if peak := m.peakQueued("endpoint-b1"); peak > 192<<10+relayTestFrame {
+		t.Fatalf("%d bytes were queued toward the slow client at the most, want at most %d", peak, 192<<10+relayTestFrame)
+	}
+	if n := m.dropped.Load(); n != 0 {
+		t.Fatalf("the relay dropped %d frames", n)
+	}
+	for name, log := range map[string]*seqLog{"endpoint-b1": &got1, "endpoint-b2": &got2} {
+		if at, ok := log.inOrder(0, relayTestLoad+1); !ok {
+			t.Fatalf("%s: the frames depart from the order sent at %d", name, at)
+		}
 	}
 }

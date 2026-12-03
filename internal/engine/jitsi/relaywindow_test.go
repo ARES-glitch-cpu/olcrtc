@@ -55,7 +55,8 @@ type relayEnd struct {
 	sess   *Session
 	queue  []relayMsg
 	queued int
-	// queuedFrames is queued in frame bytes, as the window counts them.
+	// queuedFrames is queued in frame bytes, as the window counts them, the
+	// frame crossing the leg included.
 	queuedFrames int
 	stalled      bool
 	wake         chan struct{}
@@ -157,7 +158,6 @@ func (m *relayModel) deliver(end *relayEnd) {
 			next = &end.queue[0]
 			end.queue = end.queue[1:]
 			end.queued -= next.size
-			end.queuedFrames -= len(next.frame)
 		}
 		rate := end.rate
 		m.mu.Unlock()
@@ -173,6 +173,11 @@ func (m *relayModel) deliver(end *relayEnd) {
 		if rate > 0 {
 			time.Sleep(time.Duration(float64(len(next.frame)) / rate * float64(time.Second)))
 		}
+		// A frame is queued until it has crossed the leg: the one in transit
+		// counts toward peakQueued, as it does toward the window.
+		m.mu.Lock()
+		end.queuedFrames -= len(next.frame)
+		m.mu.Unlock()
 		end.sess.deliverBridgeMessage(j.BridgeMessage{
 			Class: colibriClassEndpointMessage,
 			From:  next.from,
