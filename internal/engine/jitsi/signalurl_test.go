@@ -235,3 +235,47 @@ func TestNewTakesTheSignalURLFromTheCredentials(t *testing.T) {
 		t.Fatalf("signalURL %q", got)
 	}
 }
+
+func TestNewRefusesASignalURLThatCouldLeaveItsQuotes(t *testing.T) {
+	rows := map[string]string{
+		"a quote and a second assignment": "wss://x/y?a=b';config.hosts.domain='evil",
+		"a double quote":                  `wss://x/y?a="b`,
+		"a backslash":                     `wss://x/y?a=b\c`,
+		"a newline":                       "wss://x/y?a=b\nconfig.hosts.domain='z'",
+		"a space":                         "wss://x/y?a=b c",
+		"a semicolon":                     "wss://x/y?a=b;c",
+		"a comma":                         "wss://x/y?a=b,c",
+		"an angle bracket":                "wss://x/y?a=</script>",
+		"a control byte":                  "wss://x/y?a=b\x01",
+		"a delete byte":                   "wss://x/y?a=b\x7f",
+		"not wss":                         "ws://acme.ktalk.ru/x",
+		"no host":                         "wss:///x",
+		"https":                           "https://acme.ktalk.ru/x",
+	}
+	for name, signal := range rows {
+		t.Run(name, func(t *testing.T) {
+			_, err := New(t.Context(), engine.Config{
+				URL: fakeTalkHost, Extra: map[string]string{"room": fakeConference, "signal": signal},
+			})
+			if !errors.Is(err, ErrSignalURL) {
+				t.Fatalf("err = %v, want ErrSignalURL", err)
+			}
+			for _, leak := range []string{signal, "evil", "acme", "tok-"} {
+				if strings.Contains(err.Error(), leak) {
+					t.Errorf("the error %q echoes %q", err, leak)
+				}
+			}
+		})
+	}
+}
+
+// The brief's own fixture URL passes the check.
+func TestNewAcceptsTheCredentialsSignalURL(t *testing.T) {
+	sess, err := New(t.Context(), engine.Config{
+		URL: fakeTalkHost, Extra: map[string]string{"room": fakeConference, "signal": fakeSignal},
+	})
+	if err != nil {
+		t.Fatalf("New refused the fixture URL: %v", err)
+	}
+	_ = sess.Close()
+}

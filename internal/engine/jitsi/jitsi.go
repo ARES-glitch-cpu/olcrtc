@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,6 +56,9 @@ var (
 	ErrHostRequired = errors.New("jitsi host required")
 	// ErrRoomRequired is returned when no Jitsi room was supplied.
 	ErrRoomRequired = errors.New("jitsi room required")
+	// ErrSignalURL is returned when the signalling URL of the credentials is
+	// not a plain wss:// URL the synthesised config.js can carry in quotes.
+	ErrSignalURL = errors.New("jitsi signalling URL refused")
 	// errNoPeer reports that a full reconnect joined the room without a peer.
 	errNoPeer = errors.New("no peer in room")
 )
@@ -186,6 +190,9 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 	var signalURL string
 	if cfg.Extra != nil {
 		signalURL = strings.TrimSpace(cfg.Extra[credentialKeySignal])
+	}
+	if err := checkSignalURL(signalURL); err != nil {
+		return nil, err
 	}
 	name := sanitiseNick(cfg.Name)
 	if name == "" {
@@ -409,4 +416,27 @@ func (s *Session) AddVideoTrack(track webrtc.TrackLocal) error {
 func (s *Session) signalEnded(reason string) {
 	s.bridgeReady.Store(false)
 	s.SignalEnded(reason)
+}
+
+// checkSignalURL accepts "" (a plain session) or a wss:// URL with a host
+// that holds nothing the library's config.js reading could mistake for the
+// end of the string: the library cuts a line's value at the first ';' or ',',
+// reads quoted literals and drops a // comment outside them, and reads line
+// by line. Quotes, backslash, angle brackets, blanks and control bytes are
+// refused as well, so the URL can never leave the quotes it is written in.
+// The error never carries the value.
+func checkSignalURL(signal string) error {
+	if signal == "" {
+		return nil
+	}
+	if strings.ContainsFunc(signal, func(r rune) bool {
+		return r < 0x20 || r == 0x7f || strings.ContainsRune("'\"\\<>;, ", r)
+	}) {
+		return fmt.Errorf("%w: it holds a character a config.js cannot carry", ErrSignalURL)
+	}
+	u, err := url.Parse(signal)
+	if err != nil || u.Scheme != "wss" || u.Host == "" {
+		return fmt.Errorf("%w: it is not a wss URL with a host", ErrSignalURL)
+	}
+	return nil
 }
