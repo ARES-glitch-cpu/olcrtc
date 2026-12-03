@@ -25,7 +25,7 @@ func (s *Session) refreshCredentials(ctx context.Context) error {
 	defer cancel()
 	creds, err := s.refresh(ctx)
 	if err != nil {
-		return fmt.Errorf("jitsi: credentials: %w", err)
+		return s.withhold(fmt.Errorf("jitsi: credentials: %w", err))
 	}
 	host := normaliseHost(creds.URL)
 	if host == "" {
@@ -37,7 +37,7 @@ func (s *Session) refreshCredentials(ctx context.Context) error {
 	}
 	signal := strings.TrimSpace(creds.Extra[credentialKeySignal])
 	if err := checkSignalURL(signal); err != nil {
-		return fmt.Errorf("jitsi: credentials: %w", err)
+		return s.withhold(fmt.Errorf("jitsi: credentials: %w", err))
 	}
 	s.credMu.Lock()
 	s.host, s.room, s.signalURL = host, room, signal

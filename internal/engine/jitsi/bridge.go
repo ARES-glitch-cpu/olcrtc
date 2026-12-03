@@ -111,7 +111,7 @@ func (s *Session) requestPeerVideo(ctx context.Context, jSess *j.Session) {
 		}
 	}
 	if err := ask(ctx, jSess); err != nil {
-		logger.Debugf("jitsi: request video: %v", err)
+		logger.Debugf("jitsi: request video: %v", s.withhold(err))
 	}
 }
 
@@ -355,7 +355,7 @@ func (s *Session) sendBridgeFrame(to string, data []byte) {
 		if s.closed.Load() {
 			return
 		}
-		logger.Debugf("jitsi bridge send: %v", err)
+		logger.Debugf("jitsi bridge send: %v", s.withhold(err))
 		return
 	}
 	s.relaySent(to, len(data))

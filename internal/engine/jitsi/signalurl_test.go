@@ -10,8 +10,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/openlibrecommunity/olcrtc/internal/auth/ktalk"
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
@@ -34,6 +37,8 @@ type fakeTalk struct {
 	// so https://acme.ktalk.ru/... and wss://acme.ktalk.ru/... reach it.
 	Client *http.Client
 
+	f        *fakeJitsi
+	leaves   atomic.Int32
 	mu       sync.Mutex
 	queries  []string
 	upgrades []http.Header
@@ -44,7 +49,7 @@ type fakeTalk struct {
 // newFakeTalk starts the fake over f and closes it with the test.
 func newFakeTalk(t *testing.T, f *fakeJitsi) *fakeTalk {
 	t.Helper()
-	ft := &fakeTalk{}
+	ft := &fakeTalk{f: f}
 	record := func(w http.ResponseWriter, r *http.Request) {
 		ft.mu.Lock()
 		ft.queries = append(ft.queries, r.URL.RawQuery)
@@ -111,6 +116,75 @@ func (ft *fakeTalk) FailDial() {
 	ft.mu.Lock()
 	defer ft.mu.Unlock()
 	ft.failDial = true
+}
+
+// AcceptJoin makes every later stream run the guest login through to a
+// joined room, as the library reads it, and confirm every leave at once.
+func (ft *fakeTalk) AcceptJoin() {
+	ft.f.mu.Lock()
+	defer ft.f.mu.Unlock()
+	ft.f.login = ft.serveLogin
+}
+
+// Leaves is how many MUC leaves the fake has confirmed.
+func (ft *fakeTalk) Leaves() int { return int(ft.leaves.Load()) }
+
+// serveLogin answers one stream: the ANONYMOUS login, the focus, the
+// extdisco refusal, the self-presence and every leave.
+func (ft *fakeTalk) serveLogin(conn *websocket.Conn) {
+	say := func(s string) { _ = conn.WriteMessage(websocket.TextMessage, []byte(s)) }
+	read := func(substr string) (string, bool) {
+		for {
+			_, m, err := conn.ReadMessage()
+			if err != nil {
+				return "", false
+			}
+			if strings.Contains(string(m), substr) {
+				return string(m), true
+			}
+		}
+	}
+	const features = "<stream:features xmlns:stream='http://etherx.jabber.org/streams'>"
+	say(features + "<mechanisms xmlns='urn:ietf:params:xml:ns:xmpp-sasl'>" +
+		"<mechanism>ANONYMOUS</mechanism></mechanisms></stream:features>")
+	steps := []struct{ wait, reply string }{
+		{"<auth", "<success xmlns='urn:ietf:params:xml:ns:xmpp-sasl'/>"},
+		{"<open", "<open xmlns='urn:ietf:params:xml:ns:xmpp-framing' version='1.0'/>" + features + "</stream:features>"},
+		{"bind_1", "<iq type='result' id='bind_1' xmlns='jabber:client'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'>" +
+			"<jid>cli00001@meet.jitsi/r</jid></bind></iq>"},
+		{"sess_1", "<iq type='result' id='sess_1' xmlns='jabber:client'/>"},
+		{"<enable", "<enabled xmlns='urn:xmpp:sm:3'/>"},
+	}
+	for _, st := range steps {
+		if _, ok := read(st.wait); !ok {
+			return
+		}
+		say(st.reply)
+	}
+	for {
+		_, m, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		msg := string(m)
+		switch {
+		case strings.Contains(msg, "focus_1"):
+			say("<iq type='result' id='focus_1' xmlns='jabber:client'>" +
+				"<conference xmlns='http://jitsi.org/protocol/focus' ready='true'/></iq>")
+		case strings.Contains(msg, "disco_1"):
+			say("<iq id='disco_1' type='error' xmlns='jabber:client'/>")
+		case strings.Contains(msg, `type="unavailable"`):
+			ft.leaves.Add(1)
+			_, rest, _ := strings.Cut(msg, `to="`)
+			to, _, _ := strings.Cut(rest, `"`)
+			say("<presence from='" + to + "' type='unavailable' xmlns='jabber:client'/>")
+		case strings.HasPrefix(msg, "<presence"):
+			_, rest, _ := strings.Cut(msg, `to="`)
+			to, _, _ := strings.Cut(rest, `"`)
+			say("<presence from='" + to + "' xmlns='jabber:client'>" +
+				"<x xmlns='http://jabber.org/protocol/muc#user'><status code='110'/></x></presence>")
+		}
+	}
 }
 
 // A plain session, without a signalling URL, still asks the host for its

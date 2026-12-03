@@ -428,6 +428,9 @@ func shouldRetryWithFallback(joinErr error, discoveryFailed bool) bool {
 func (s *Session) joinMUC(ctx context.Context) (*j.Session, error) {
 	cfg, disc := s.joinConfig(false)
 	host := cfg.Host
+	if disc.signal != "" {
+		host = theSpace
+	}
 	jSess, err := j.JoinMUC(ctx, cfg)
 	failure := disc.failure()
 	fallback := shouldRetryWithFallback(err, failure != "")
@@ -439,9 +442,9 @@ func (s *Session) joinMUC(ctx context.Context) (*j.Session, error) {
 	}
 	if err != nil {
 		if failure != "" {
-			return nil, fmt.Errorf("jitsi join muc: %w (config.js unavailable: %s)", err, failure)
+			return nil, s.withhold(fmt.Errorf("jitsi join muc: %w (config.js unavailable: %s)", err, failure))
 		}
-		return nil, fmt.Errorf("jitsi join muc: %w", err)
+		return nil, s.withhold(fmt.Errorf("jitsi join muc: %w", err))
 	}
 	switch domain := disc.domain(); {
 	case fallback:
@@ -469,7 +472,7 @@ func (s *Session) joinConfig(fallback bool) (j.Config, *configJS) {
 		Host:       host,
 		Room:       room,
 		Nick:       s.name,
-		Debug:      logger.IsVerbose(),
+		Debug:      logger.IsVerbose() && signal == "",
 		HTTPClient: client,
 	}, disc
 }

@@ -32,22 +32,22 @@ func (s *Session) waitForJingle() {
 		if s.closed.Load() || s.runCtx.Err() != nil {
 			return
 		}
-		logger.Warnf("jitsi: wait jingle failed: %v", err)
-		s.requestReconnect("wait jingle failed: " + err.Error())
+		logger.Warnf("jitsi: wait jingle failed: %v", s.withhold(err))
+		s.requestReconnect("wait jingle failed: " + s.withhold(err).Error())
 		return
 	}
 	_ = stanza // completeJingleSetup reads the cached stanza through j.Session.
 
 	if err := s.completeJingleSetup(s.runCtx, jSess); err != nil {
 		if !s.closed.Load() {
-			logger.Warnf("jitsi: jingle setup failed: %v", err)
+			logger.Warnf("jitsi: jingle setup failed: %v", s.withhold(err))
 			s.requestReconnect("jingle setup failed")
 		}
 	}
 }
 
 func (s *Session) completeJingleSetup(ctx context.Context, jSess *j.Session) error {
-	logger.Infof("jitsi: session-initiate received; colibri-ws=%s", jSess.ColibriWS)
+	logger.Infof("jitsi: session-initiate received; colibri-ws=%s", s.colibriText(jSess.ColibriWS))
 
 	needBridge := s.onData != nil || s.onPeerData != nil
 	wantVideo := s.shouldRequestVideo()
@@ -95,7 +95,7 @@ func (s *Session) announceEpoch(needBridge bool) {
 			return
 		}
 		if err := s.Send(nil); err != nil {
-			logger.Debugf("jitsi: epoch announce failed: %v", err)
+			logger.Debugf("jitsi: epoch announce failed: %v", s.withhold(err))
 		}
 		select {
 		case <-s.done:
@@ -295,7 +295,7 @@ func (s *Session) preparePeerConnection(
 	}
 	if hasLocalTracks {
 		if err := neg.SendSourceAddFromSDP(pc.LocalDescription().SDP); err != nil {
-			logger.Debugf("jitsi: source-add (initial): %v", err)
+			logger.Debugf("jitsi: source-add (initial): %v", s.withhold(err))
 		}
 	}
 	return nil

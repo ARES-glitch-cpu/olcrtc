@@ -177,3 +177,43 @@ func TestScrubFileLeavesNoSecretOfTheRun(t *testing.T) {
 		t.Fatalf("ScrubFile of a missing log = %v, want fs.ErrNotExist", err)
 	}
 }
+
+// ai-generated: Kontur Talk engine, Task 4: a guest's token and a
+// conference id never leave a run, known or not.
+
+const (
+	talkConference = "abcdefghijkl_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	talkLine       = "dial wss://acme.ktalk.ru/jitsi/xmpp-websocket?sessionToken=tok-0123456789abcdef&room=" +
+		talkConference + " Authorization: Session tok-0123456789abcdef"
+)
+
+func TestScrubMasksATalkSessionTokenAndConference(t *testing.T) {
+	secrets := Endpoint{Provider: "ktalk", Room: "https://acme.ktalk.ru/abcdefghijkl"}.Secrets()
+	out := Scrub(talkLine, secrets...)
+	for _, bad := range []string{"acme", "abcdefghijkl", "tok-0123456789abcdef", "0123456789abcdef"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("scrubbed line holds %q: %s", bad, out)
+		}
+	}
+	if !strings.Contains(out, "sessionToken=<room>") {
+		t.Errorf("no sessionToken=<room>: %s", out)
+	}
+}
+
+func TestScrubMasksATalkSessionTokenWithNoSecretsKnown(t *testing.T) {
+	out := Scrub(talkLine)
+	for _, want := range []string{"sessionToken=<room>", "room=<room>", "Authorization: Session <room>"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("scrubbed line lacks %q: %s", want, out)
+		}
+	}
+	for _, bad := range []string{"tok-0123456789abcdef", "abcdefghijkl", "0123456789abcdef"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("scrubbed line holds %q: %s", bad, out)
+		}
+	}
+	const plain = "Session established for srv00001"
+	if got := Scrub(plain); got != plain {
+		t.Errorf("Scrub changed ordinary text: %q", got)
+	}
+}

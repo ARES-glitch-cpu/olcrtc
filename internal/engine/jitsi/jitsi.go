@@ -281,8 +281,7 @@ func (s *Session) Connect(ctx context.Context) error {
 		return ErrSessionClosed
 	}
 
-	host, room, _ := s.target()
-	logger.Infof("jitsi: joining MUC %s/%s as %s …", host, room, s.name)
+	logger.Infof("jitsi: joining MUC %s as %s …", s.where(), s.name)
 	// ai-generated: joinMUC puts config.js discovery under the library and
 	// falls back to the docker-jitsi-meet domain (ghostlane#22).
 	jSess, err := s.joinMUC(ctx)
@@ -290,7 +289,7 @@ func (s *Session) Connect(ctx context.Context) error {
 		return err
 	}
 	s.setJSession(jSess)
-	logger.Infof("jitsi: MUC joined %s/%s; waiting for peer …", host, room)
+	logger.Infof("jitsi: MUC joined %s; waiting for peer …", s.where())
 
 	s.goLaunch(s.sendLoop)
 	s.goLaunch(s.recvLoop)
@@ -322,7 +321,7 @@ func (s *Session) Close() error {
 		_ = pc.Close()
 	}
 	if jSess != nil {
-		_ = jSess.Close()
+		s.closeJSession(jSess)
 	}
 	s.setJSession(nil)
 	s.bridgeReady.Store(false)

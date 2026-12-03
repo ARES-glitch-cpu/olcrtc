@@ -59,21 +59,20 @@ func (s *Session) reconnect(ctx context.Context) error {
 	// A full JoinMUC is required because a lightweight rejoin skips Jicofo's
 	// focus allocation after an idle conference has been terminated.
 	if old := s.setJSession(nil); old != nil {
-		_ = old.Close()
+		s.closeJSession(old)
 	}
 
 	if err := s.refreshCredentials(ctx); err != nil {
 		return err
 	}
-	host, room, _ := s.target()
-	logger.Infof("jitsi: rejoin %s/%s (non-blocking) ...", host, room)
+	logger.Infof("jitsi: rejoin %s (non-blocking) ...", s.where())
 	joinCtx, joinCancel := context.WithTimeout(ctx, reconnectJoinTimeout)
 	// ai-generated: through joinMUC like Connect, since a session that needed
 	// the config.js fallback to connect needs it to rejoin as well.
 	jSess, err := s.joinMUC(joinCtx)
 	joinCancel()
 	if err != nil {
-		logger.Warnf("jitsi: rejoin failed: %v - full reconnect", err)
+		logger.Warnf("jitsi: rejoin failed: %v - full reconnect", s.withhold(err))
 		return s.reconnectFull(ctx)
 	}
 	if !s.installSession(jSess) {
@@ -85,7 +84,7 @@ func (s *Session) reconnect(ctx context.Context) error {
 	_, err = jSess.WaitJingleReinitiate(reinitCtx)
 	reinitCancel()
 	if err != nil {
-		logger.Warnf("jitsi: wait reinitiate failed: %v - full reconnect", err)
+		logger.Warnf("jitsi: wait reinitiate failed: %v - full reconnect", s.withhold(err))
 		return s.reconnectFull(ctx)
 	}
 
@@ -102,18 +101,18 @@ func (s *Session) reinitiateBridge(ctx context.Context, jSess *j.Session) error 
 	sctpBridge := (needBridge || wantVideo) && jSess.ColibriWS == ""
 	if s.shouldNegotiatePC(needBridge) || wantVideo {
 		if err := s.negotiatePC(ctx, jSess, sctpBridge); err != nil {
-			logger.Warnf("jitsi: negotiate after reinitiate failed: %v - full reconnect", err)
+			logger.Warnf("jitsi: negotiate after reinitiate failed: %v - full reconnect", s.withhold(err))
 			return s.reconnectFull(ctx)
 		}
 	}
 	if sctpBridge {
 		if err := s.openBridgeSCTP(ctx, jSess); err != nil {
-			logger.Warnf("jitsi: bridge after reinitiate failed: %v - full reconnect", err)
+			logger.Warnf("jitsi: bridge after reinitiate failed: %v - full reconnect", s.withhold(err))
 			return s.reconnectFull(ctx)
 		}
 	} else if needBridge || wantVideo {
 		if err := s.openBridgeWS(ctx, jSess); err != nil {
-			logger.Warnf("jitsi: bridge after reinitiate failed: %v - full reconnect", err)
+			logger.Warnf("jitsi: bridge after reinitiate failed: %v - full reconnect", s.withhold(err))
 			return s.reconnectFull(ctx)
 		}
 	}
@@ -124,7 +123,7 @@ func (s *Session) reinitiateBridge(ctx context.Context, jSess *j.Session) error 
 // second participant yet. The shared Reconnector treats that as non-failure.
 func (s *Session) reconnectFull(ctx context.Context) error {
 	if old := s.setJSession(nil); old != nil {
-		_ = old.Close()
+		s.closeJSession(old)
 	}
 	s.localEpoch.Store(randomEpoch())
 	s.peerEpoch.Store(0)
@@ -135,8 +134,7 @@ func (s *Session) reconnectFull(ctx context.Context) error {
 	if err := s.refreshCredentials(ctx); err != nil {
 		return err
 	}
-	host, room, _ := s.target()
-	logger.Infof("jitsi: full reconnect %s/%s as %s ...", host, room, s.name)
+	logger.Infof("jitsi: full reconnect %s as %s ...", s.where(), s.name)
 
 	joinCtx, joinCancel := context.WithTimeout(ctx, reconnectJoinTimeout)
 	// ai-generated: through joinMUC, see reconnect.
@@ -157,8 +155,8 @@ func (s *Session) reconnectFull(ctx context.Context) error {
 	}
 
 	if err := s.completeJingleSetup(ctx, jSess); err != nil {
-		_ = jSess.Close()
-		return fmt.Errorf("jitsi setup after full reconnect: %w", err)
+		s.closeJSession(jSess)
+		return s.withhold(fmt.Errorf("jitsi setup after full reconnect: %w", err))
 	}
 	if !s.installSession(jSess) {
 		return ErrSessionClosed
@@ -176,15 +174,15 @@ func (s *Session) reconnectFull(ctx context.Context) error {
 // noticed.
 func (s *Session) installSession(jSess *j.Session) bool {
 	if s.closed.Load() {
-		_ = jSess.Close()
+		s.closeJSession(jSess)
 		return false
 	}
 	if old := s.setJSession(jSess); old != nil && old != jSess {
-		_ = old.Close()
+		s.closeJSession(old)
 	}
 	if s.closed.Load() {
 		if current := s.setJSession(nil); current != nil {
-			_ = current.Close()
+			s.closeJSession(current)
 		}
 		return false
 	}
@@ -197,12 +195,11 @@ func (s *Session) finishReconnect(jSess *j.Session, mode string) {
 	s.markBridgeReady()
 	s.goLaunch(s.recvLoop)
 	if err := s.Send(nil); err != nil {
-		logger.Debugf("jitsi: epoch announce failed: %v", err)
+		logger.Debugf("jitsi: epoch announce failed: %v", s.withhold(err))
 	}
 	s.notifyReconnect()
 	s.lastReconnectAt.Store(time.Now().UnixNano())
-	host, room, _ := s.target()
-	logger.Infof("jitsi: reconnected %s/%s (%s); colibri-ws=%s", host, room, mode, jSess.ColibriWS)
+	logger.Infof("jitsi: reconnected %s (%s); colibri-ws=%s", s.where(), mode, s.colibriText(jSess.ColibriWS))
 }
 
 // drainSendQueue empties every queue in place. In place matters: a sender

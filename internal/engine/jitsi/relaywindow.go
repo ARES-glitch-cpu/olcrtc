@@ -269,7 +269,7 @@ func (s *Session) sendWindowFrame(to string, kind byte, receiverEpoch uint32, co
 		err = trySendEndpointRaw(jSess, to, frame.encode())
 	}
 	if err != nil && !s.closed.Load() {
-		logger.Debugf("jitsi bridge window frame: %v", err)
+		logger.Debugf("jitsi bridge window frame: %v", s.withhold(err))
 	}
 }
 

@@ -47,7 +47,7 @@ func (s *Session) rtpKeepalive(pcCtx context.Context, track *webrtc.TrackLocalSt
 					return
 				}
 				// Sender binding can lag behind negotiation while DTLS starts.
-				logger.Debugf("jitsi: rtp keepalive write: %v", err)
+				logger.Debugf("jitsi: rtp keepalive write: %v", s.withhold(err))
 			}
 		}
 	}
@@ -75,7 +75,7 @@ func (s *Session) bridgeKeepalive() {
 				continue
 			}
 			if err := jSess.BridgeSendRaw("", frame); err != nil {
-				logger.Debugf("jitsi: bridge keepalive send: %v", err)
+				logger.Debugf("jitsi: bridge keepalive send: %v", s.withhold(err))
 			}
 		}
 	}
@@ -109,9 +109,9 @@ func (s *Session) xmppKeepalive() {
 				if s.closed.Load() {
 					return
 				}
-				logger.Debugf("jitsi: xmpp keepalive: %v", err)
+				logger.Debugf("jitsi: xmpp keepalive: %v", s.withhold(err))
 				if reason := err.Error(); reason != lastReconnectRequestErr {
-					s.requestReconnect("xmpp keepalive: " + reason)
+					s.requestReconnect("xmpp keepalive: " + s.withhold(err).Error())
 					lastReconnectRequestErr = reason
 				}
 				continue

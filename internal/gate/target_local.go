@@ -73,6 +73,7 @@ const (
 	providerVKCalls    = "vkcalls"
 	providerWBStream   = "wbstream"
 	providerSaluteJazz = "salutejazz"
+	providerKtalk      = "ktalk"
 	providerMAX        = "max"
 
 	transportData  = "datachannel"
