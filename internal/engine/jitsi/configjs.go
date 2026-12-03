@@ -107,7 +107,10 @@ type configJSLimits struct {
 type configJS struct {
 	base     http.RoundTripper
 	fallback bool // answer config.js with fallbackConfig, offline
-	limits   configJSLimits
+	// signal, when set, is a signalling WebSocket URL the credentials
+	// carry: config.js is answered with signalConfig, offline.
+	signal string
+	limits configJSLimits
 
 	mu     sync.Mutex
 	found  string // the domain the library takes from the config.js it was handed
@@ -140,6 +143,15 @@ func newConfigJS(base http.RoundTripper, fallback bool, limits configJSLimits) *
 func (c *configJS) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Method != http.MethodGet || req.URL.Path != configJSPath {
 		return c.base.RoundTrip(req) //nolint:wrapcheck // pass-through, the caller gets what base said
+	}
+	if c.signal != "" {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		c.mu.Lock()
+		c.found, c.reason = fallbackXMPPDomain, ""
+		c.mu.Unlock()
+		return configResponse(req, signalConfig(c.signal)), nil
 	}
 	if c.fallback {
 		if req.Body != nil {
@@ -296,8 +308,20 @@ func mediaType(h http.Header) string {
 	return "no content-type"
 }
 
+// signalConfig is the config.js of a service that has none and hands out its
+// signalling URL with the credentials (Kontur Talk): the docker-jitsi-meet
+// hosts and the URL the library dials, to which it appends the room.
+func signalConfig(signal string) string {
+	return fallbackConfig + "config.websocket = '" + signal + "';\n"
+}
+
 // fallbackResponse answers config.js with fallbackConfig.
 func fallbackResponse(req *http.Request) *http.Response {
+	return configResponse(req, fallbackConfig)
+}
+
+// configResponse answers config.js with body.
+func configResponse(req *http.Request, body string) *http.Response {
 	return &http.Response{
 		Status:        "200 OK",
 		StatusCode:    http.StatusOK,
@@ -305,8 +329,8 @@ func fallbackResponse(req *http.Request) *http.Response {
 		ProtoMajor:    1,
 		ProtoMinor:    1,
 		Header:        http.Header{"Content-Type": {"application/javascript"}},
-		Body:          io.NopCloser(strings.NewReader(fallbackConfig)),
-		ContentLength: int64(len(fallbackConfig)),
+		Body:          io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)),
 		Request:       req,
 	}
 }
@@ -437,6 +461,7 @@ func (s *Session) joinConfig(fallback bool) (j.Config, *configJS) {
 		*client = *s.httpClient
 	}
 	disc := newConfigJS(client.Transport, fallback, s.configJSLimits)
+	disc.signal = s.signalURL
 	client.Transport = disc
 	return j.Config{
 		Host:       s.host,

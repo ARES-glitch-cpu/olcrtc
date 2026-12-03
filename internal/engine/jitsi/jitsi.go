@@ -28,7 +28,9 @@ import (
 const (
 	defaultNick       = "olcrtc"
 	credentialKeyRoom = "room"
-	maxReconnects     = 5
+	// credentialKeySignal carries a signalling URL (see Session.signalURL).
+	credentialKeySignal = "signal"
+	maxReconnects       = 5
 	// defaultSendQueueSize bounds what waits for the bridge, per destination.
 	// At the ~5 Mbit/s a JVB relay carries, 32 frames of 16 KB is under a
 	// second of queue. Control pings and pongs share this path with bulk
@@ -73,6 +75,10 @@ type Session struct {
 	//
 	// ai-generated: added with the config.js guard (ghostlane#22).
 	configJSLimits configJSLimits
+	// signalURL is the signalling WebSocket URL of credentials that carry
+	// one (Kontur Talk); non-empty marks a signal session, and the config.js
+	// guard answers with it.
+	signalURL string
 
 	onData              func([]byte)
 	onPeerData          func(peerID string, data []byte)
@@ -177,6 +183,10 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 	if room == "" {
 		return nil, ErrRoomRequired
 	}
+	var signalURL string
+	if cfg.Extra != nil {
+		signalURL = strings.TrimSpace(cfg.Extra[credentialKeySignal])
+	}
 	name := sanitiseNick(cfg.Name)
 	if name == "" {
 		name = defaultNick
@@ -186,6 +196,7 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 	s := &Session{
 		host:                host,
 		room:                room,
+		signalURL:           signalURL,
 		name:                name,
 		resolver:            cfg.Resolver,
 		pion:                cfg.Pion(), // ai-generated (net.ice_local_ip)
