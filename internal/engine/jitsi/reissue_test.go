@@ -238,3 +238,51 @@ func TestTheServiceEndingTheConferenceIssuesBeforeTheRejoin(t *testing.T) {
 		}
 	}
 }
+
+// F4: a refresh never changes whether the session has a signalling URL, in
+// either direction, and a refused one changes nothing.
+func TestARefreshCannotAddOrDropTheSignallingURL(t *testing.T) {
+	withSignal := func(context.Context) (engine.Credentials, error) {
+		return engine.Credentials{URL: "other.ktalk.ru", Extra: map[string]string{
+			credentialKeyRoom:   "zzzzzzzzzzzz",
+			credentialKeySignal: "wss://other.ktalk.ru/x?sessionToken=tok-2123456789abcdef",
+		}}, nil
+	}
+	withoutSignal := func(context.Context) (engine.Credentials, error) {
+		return engine.Credentials{URL: "other.ktalk.ru", Extra: map[string]string{
+			credentialKeyRoom: "zzzzzzzzzzzz",
+		}}, nil
+	}
+	plain, err := New(t.Context(), engine.Config{
+		URL:     testHost,
+		Extra:   map[string]string{credentialKeyRoom: testRoom},
+		OnData:  func([]byte) {},
+		Refresh: withSignal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = plain.Close() })
+	talk, _ := newSignalSession(t, fakeConference, withoutSignal)
+	plainSession, ok := plain.(*Session)
+	if !ok {
+		t.Fatal("not a *Session")
+	}
+	for name, s := range map[string]*Session{"plain gains one": plainSession, "talk loses it": talk} {
+		t.Run(name, func(t *testing.T) {
+			host0, room0, signal0 := s.target()
+			err := s.refreshCredentials(t.Context())
+			if !errors.Is(err, ErrSignalURL) {
+				t.Fatalf("err = %v, want ErrSignalURL", err)
+			}
+			for _, leak := range []string{"other", "zzzz", "tok-"} {
+				if strings.Contains(err.Error(), leak) {
+					t.Errorf("the error %q echoes %q", err, leak)
+				}
+			}
+			if h, r, sg := s.target(); h != host0 || r != room0 || sg != signal0 {
+				t.Fatal("a refused refresh changed the session's host, room or signalling URL")
+			}
+		})
+	}
+}

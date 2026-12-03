@@ -39,6 +39,11 @@ func (s *Session) refreshCredentials(ctx context.Context) error {
 	if err := checkSignalURL(signal); err != nil {
 		return s.withhold(fmt.Errorf("jitsi: credentials: %w", err))
 	}
+	// A refresh never turns a plain session into a Talk one or back: the log
+	// wording and the library's debug output follow the signalling URL.
+	if _, _, current := s.target(); (current == "") != (signal == "") {
+		return s.withhold(fmt.Errorf("jitsi: credentials: %w", ErrSignalURL))
+	}
 	s.credMu.Lock()
 	s.host, s.room, s.signalURL = host, room, signal
 	s.credMu.Unlock()
