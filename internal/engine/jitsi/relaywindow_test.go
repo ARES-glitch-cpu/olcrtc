@@ -511,9 +511,23 @@ func TestBothLegsStallAtOnce(t *testing.T) {
 // A server holds one window per client: a client whose leg stalls holds
 // its own frames back and nobody else's.
 func TestAStalledPeerDoesNotHoldAnother(t *testing.T) {
+	_ = stalledPeerDoesNotHoldAnother(t, "")
+}
+
+// stalledPeerDoesNotHoldAnother is that test for a server in the given frame
+// mode, and returns how many reset frames crossed the relay.
+func stalledPeerDoesNotHoldAnother(t *testing.T, mode string) *atomic.Int64 {
+	t.Helper()
 	m := newRelayModel(t)
+	var resets atomic.Int64
+	m.dropData = func(_ string, frame []byte) bool {
+		if f, ok := parseSeqFrame(frame); ok && f.kind == seqKindReset {
+			resets.Add(1)
+		}
+		return false
+	}
 	var got1, got2 seqLog
-	srv, _, _ := joinServerTwoClients(t, m, &got1, &got2, "")
+	srv, _, _ := joinServerTwoClients(t, m, &got1, &got2, mode)
 	to := func(peer string) func([]byte) error {
 		return func(frame []byte) error { return srv.SendTo(peer, frame) }
 	}
@@ -544,6 +558,7 @@ func TestAStalledPeerDoesNotHoldAnother(t *testing.T) {
 			t.Fatalf("client %d: frames depart from the order sent at %d", i+1, at)
 		}
 	}
+	return &resets
 }
 
 // joinServerTwoClients opens a server in peer mode and two clients that

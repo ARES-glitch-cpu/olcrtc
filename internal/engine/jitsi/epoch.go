@@ -228,7 +228,6 @@ func (s *Session) resetPeerEpochs() {
 	s.peerEpochMu.Lock()
 	clear(s.peerEpochs)
 	s.peerEpochMu.Unlock()
-	s.resetSeq()
 	// ai-generated: the relay windows go with the peers they were kept for
 	// (olcrtc#15).
 	s.resetRelayWindows()

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"time"
 
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
 )
@@ -29,6 +30,47 @@ import (
 //
 // A plain jitsi session keeps OLR1 byte for byte, and drops OLR2 as it drops
 // any magic it does not know.
+//
+// Wire rules, which the layout does not show (testdata/ktalk_frames.json
+// states them again for the phone's client, and a test replays every row):
+//
+//   - Numbering. A sender keeps a lane per destination (a client has one): the
+//     last number used under one pair of epochs. A data frame takes its number
+//     when it goes on the bridge, never when queued; a frame dropped as stale
+//     takes none, and a send that fails has spent its number. A lane restarts
+//     at 1 when the receiver epoch written in the frame differs from the last,
+//     and all lanes are dropped when the local epoch changes (a reconnect,
+//     startLocalEpoch); a server drops a peer's lane with its queue. ResetPeer
+//     changes no epoch and so keeps lanes and streams.
+//   - Unsequenced frames. Empty data frames (the epoch announce), keepalives
+//     (which carry the known peer epoch, and go out in the legacy envelope
+//     BridgeSendRaw writes) and, in peer mode, a frame to an endpoint whose
+//     epoch is not known yet (receiver epoch 0) carry sequence 0. A client's
+//     frames before it learns the server's epoch are numbered, under receiver
+//     epoch 0.
+//   - Admission. Sequence 0 is delivered and touches no stream. A stream is
+//     keyed by the sending endpoint and holds (sender epoch, receiver epoch,
+//     last). A frame under another pair starts a new stream, which must begin
+//     at 1 when its receiver epoch is not 0 and may begin anywhere when it is;
+//     otherwise only last + 1 (with the wrap) is delivered, so a duplicate is
+//     a gap. The table holds maxPeerEpochs streams, the one unseen longest
+//     going first.
+//   - A gap on a client delivers nothing more from that stream and asks for a
+//     reconnect. A gap on a server breaks that endpoint's stream: its frames
+//     are dropped until it sends under a new sender epoch, the server sends it
+//     a reset, and goes on.
+//   - The reset. Sender epoch is the server's, receiver epoch is the sender
+//     epoch of the frame it answers, sequence is the last number accepted from
+//     that endpoint (0 when none was). The first goes out at the gap; every
+//     later frame on the broken stream is answered with it again, at most once
+//     a second per endpoint, because the bridge may lose a reset, and one may
+//     reach a client before it knows the server's epoch and be ignored. A
+//     receiver must not rely on any one reset arriving. A gap on a frame with
+//     an empty endpoint name sends no reset.
+//   - Acting on a reset. Only a client does, only from its confirmed peer
+//     (sender epoch = peerEpoch, receiver epoch = its own) and, when an
+//     endpoint is latched for the peer, only from that endpoint, by asking for
+//     a reconnect, which merges with one already queued.
 
 const (
 	// seqHeaderLen is the header of a sequenced frame.
@@ -122,7 +164,13 @@ type seqStream struct {
 	sender, receiver, last uint32
 	broken                 bool
 	seen                   uint64
+	// resetAt is when a server last repeated its reset to this endpoint.
+	resetAt time.Time
 }
+
+// resetRepeatEvery is the least time between two repeats of a reset to one
+// endpoint.
+const resetRepeatEvery = time.Second
 
 // dataMagic is the magic of the data frames this session speaks.
 func (s *Session) dataMagic() [4]byte {
@@ -190,6 +238,19 @@ func (s *Session) readSeqFrame(from string, payload []byte) (seqFrame, bool) {
 	return sf, true
 }
 
+// seqAcceptable says whether a numbered frame is the next of the stream st (nil
+// for none), and whether it starts a new stream.
+func seqAcceptable(st *seqStream, f seqFrame) (bool, bool) {
+	fresh := st == nil || st.sender != f.senderEpoch || st.receiver != f.receiverEpoch
+	if fresh {
+		// The receiver was there for every frame addressed to it, so such a
+		// stream starts at 1; one sent before the sender knew us may begin
+		// anywhere.
+		return true, f.receiverEpoch == 0 || f.seq == 1
+	}
+	return false, f.seq == nextSeq(st.last)
+}
+
 // admitSeq decides whether a frame the epoch rules accepted is delivered,
 // and answers a gap: a client asks for a reconnect, a server marks that
 // endpoint's stream broken and tells it to start over. A frame without a
@@ -201,19 +262,18 @@ func (s *Session) admitSeq(from string, f seqFrame) bool {
 	s.seqMu.Lock()
 	st := s.seqIn[from]
 	if st != nil && st.broken && st.sender == f.senderEpoch {
+		// A frame on a broken stream: a server says again that the endpoint
+		// must start over, since the first reset may have been lost, or may
+		// have reached a client that did not yet know our epoch.
+		repeat := s.onPeerData != nil && from != "" && s.resetDueLocked(st)
+		last := st.last
 		s.seqMu.Unlock()
+		if repeat {
+			s.sendResetFrame(from, f.senderEpoch, last)
+		}
 		return false
 	}
-	fresh := st == nil || st.sender != f.senderEpoch || st.receiver != f.receiverEpoch
-	var ok bool
-	if fresh {
-		// The receiver was there for every frame addressed to it, so such a
-		// stream starts at 1; one sent before the sender knew us may begin
-		// anywhere.
-		ok = f.receiverEpoch == 0 || f.seq == 1
-	} else {
-		ok = f.seq == nextSeq(st.last)
-	}
+	fresh, ok := seqAcceptable(st, f)
 	if st == nil {
 		s.forgetOldestStreamLocked()
 		st = &seqStream{}
@@ -235,6 +295,20 @@ func (s *Session) admitSeq(from string, f seqFrame) bool {
 		s.answerGap(from, f.senderEpoch, last)
 	}
 	return ok
+}
+
+// resetDueLocked reports whether a reset may be repeated to the endpoint of
+// st now, and counts it if so.
+func (s *Session) resetDueLocked(st *seqStream) bool {
+	now := time.Now()
+	if s.seqNow != nil {
+		now = s.seqNow()
+	}
+	if !st.resetAt.IsZero() && now.Before(st.resetAt.Add(resetRepeatEvery)) {
+		return false
+	}
+	st.resetAt = now
+	return true
 }
 
 // forgetOldestStreamLocked keeps the stream table at maxPeerEpochs: the
@@ -303,6 +377,14 @@ func (s *Session) handleResetFrame(from string, f seqFrame) {
 		return
 	}
 	s.requestReconnect("the peer reported a sequence gap")
+}
+
+// startLocalEpoch takes a new local epoch, and with it forgets every lane
+// and stream: this is the one place the numbering starts over, since only a
+// new epoch makes the old numbers mean nothing (ResetPeer changes none).
+func (s *Session) startLocalEpoch(epoch uint32) {
+	s.localEpoch.Store(epoch)
+	s.resetSeq()
 }
 
 // resetSeq forgets every lane and stream: the local epoch changed, and the

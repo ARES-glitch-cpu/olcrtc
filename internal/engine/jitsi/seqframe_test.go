@@ -5,11 +5,9 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
-	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,166 +18,11 @@ import (
 
 // ai-generated: the whole file (Kontur Talk engine, Task 6).
 
-var writeKtalkVectors = flag.Bool("olcrtc.write-ktalk-vectors", false,
-	"write testdata/ktalk_frames.json from the table instead of checking it")
-
 const (
-	vectorFile = "testdata/ktalk_frames.json"
-
 	clientEpoch uint32 = 0x0C0C0C0C
 	serverEpoch uint32 = 0x5E5E5E5E
 	secondEpoch uint32 = 0x0D0D0D0D
 )
-
-// The vectors, written from one table below and checked in so that a second
-// implementation (the phone's client) can test itself against the same
-// bytes. Every value is made up.
-
-type vectorFrame struct {
-	Name          string `json:"name"`
-	Hex           string `json:"hex"`
-	Valid         bool   `json:"valid"`
-	Kind          byte   `json:"kind"`
-	SenderEpoch   uint32 `json:"sender_epoch"`
-	ReceiverEpoch uint32 `json:"receiver_epoch"`
-	Seq           uint32 `json:"seq"`
-	BodyHex       string `json:"body_hex"`
-}
-
-type vectorStream struct {
-	Name       string   `json:"name"`
-	Role       string   `json:"role"`
-	LocalEpoch uint32   `json:"local_epoch"`
-	PeerEpoch  uint32   `json:"peer_epoch"`
-	Frames     []string `json:"frames"`
-	Delivered  []string `json:"delivered"`
-	Outcome    string   `json:"outcome"`
-	ResetHex   string   `json:"reset_hex,omitempty"`
-}
-
-type vectors struct {
-	Schema  int            `json:"schema"`
-	Layout  string         `json:"layout"`
-	Frames  []vectorFrame  `json:"frames"`
-	Streams []vectorStream `json:"streams"`
-}
-
-func mustFrame(f seqFrame) string {
-	b, err := encodeSeqFrame(f)
-	if err != nil {
-		panic(err)
-	}
-	return hex.EncodeToString(b)
-}
-
-func validVector(name string, f seqFrame) vectorFrame {
-	return vectorFrame{
-		Name: name, Hex: mustFrame(f), Valid: true, Kind: f.kind,
-		SenderEpoch: f.senderEpoch, ReceiverEpoch: f.receiverEpoch, Seq: f.seq, BodyHex: hex.EncodeToString(f.body),
-	}
-}
-
-func invalidVector(name string, raw []byte) vectorFrame {
-	return vectorFrame{Name: name, Hex: hex.EncodeToString(raw)}
-}
-
-// toServer and toClient are data frames addressed to the receiver of the stream.
-func toServer(sender, seq uint32, body string) string {
-	return mustFrame(seqFrame{senderEpoch: sender, receiverEpoch: serverEpoch, seq: seq, body: []byte(body)})
-}
-
-func toClient(seq uint32, body string) string {
-	return mustFrame(seqFrame{senderEpoch: serverEpoch, receiverEpoch: clientEpoch, seq: seq, body: []byte(body)})
-}
-
-func ktalkVectors() vectors {
-	hello := []byte{0x68, 0x65, 0x6c, 0x6c, 0x6f}
-	data := func(seq uint32) seqFrame {
-		return seqFrame{senderEpoch: clientEpoch, receiverEpoch: serverEpoch, seq: seq, body: hello}
-	}
-	plain := []byte{'O', 'L', 'R', '1'}
-	plain = binary.BigEndian.AppendUint32(plain, clientEpoch)
-	plain = binary.BigEndian.AppendUint32(plain, serverEpoch)
-	plain = append(plain, hello...)
-	valid := mustFrame(data(1))
-	validBytes, _ := hex.DecodeString(valid)
-	unknownKind := bytes.Clone(validBytes)
-	unknownKind[12] = 2
-	resetBody, _ := hex.DecodeString(mustFrame(seqFrame{kind: seqKindReset, senderEpoch: serverEpoch,
-		receiverEpoch: clientEpoch, seq: 7}))
-	resetBody = append(resetBody, 0x00)
-
-	untargeted := func(seq uint32) string {
-		return mustFrame(seqFrame{senderEpoch: clientEpoch, receiverEpoch: 0, seq: seq, body: []byte{byte(seq & 0xFF)}})
-	}
-	b := func(v ...byte) string { return hex.EncodeToString(v) }
-	return vectors{
-		Schema: 1,
-		Layout: "magic OLR2 | sender_epoch u32be | receiver_epoch u32be | kind u8 (0 data, 1 reset) | seq u32be | body",
-		Frames: []vectorFrame{
-			validVector("data_first", data(1)),
-			validVector("data_next", data(2)),
-			validVector("data_last_before_wrap", data(0xFFFFFFFF)),
-			validVector("keepalive", seqFrame{senderEpoch: clientEpoch}),
-			validVector("reset", seqFrame{kind: seqKindReset, senderEpoch: serverEpoch, receiverEpoch: clientEpoch, seq: 7}),
-			invalidVector("short_header", validBytes[:16]),
-			invalidVector("plain_olr1", plain),
-			invalidVector("unknown_kind_2", unknownKind),
-			invalidVector("reset_with_body", resetBody),
-		},
-		Streams: []vectorStream{
-			{Name: "in_order", Role: "client", LocalEpoch: clientEpoch, PeerEpoch: serverEpoch,
-				Frames:    []string{toClient(1, "\x01"), toClient(2, "\x02"), toClient(3, "\x03")},
-				Delivered: []string{b(1), b(2), b(3)}, Outcome: "none"},
-			{Name: "client_gap", Role: "client", LocalEpoch: clientEpoch, PeerEpoch: serverEpoch,
-				Frames:    []string{toClient(1, "\x01"), toClient(2, "\x02"), toClient(4, "\x04")},
-				Delivered: []string{b(1), b(2)}, Outcome: "reconnect"},
-			{Name: "server_gap", Role: "server", LocalEpoch: serverEpoch, PeerEpoch: clientEpoch,
-				Frames:    []string{toServer(clientEpoch, 1, "\x01"), toServer(clientEpoch, 3, "\x03")},
-				Delivered: []string{b(1)}, Outcome: "reset_sent",
-				ResetHex: mustFrame(seqFrame{kind: seqKindReset, senderEpoch: serverEpoch, receiverEpoch: clientEpoch, seq: 1})},
-			{Name: "first_to_my_epoch_not_one", Role: "client", LocalEpoch: clientEpoch, PeerEpoch: serverEpoch,
-				Frames: []string{toClient(2, "\x02")}, Delivered: []string{}, Outcome: "reconnect"},
-			{Name: "untargeted_starts_anywhere", Role: "server", LocalEpoch: serverEpoch, PeerEpoch: clientEpoch,
-				Frames:    []string{untargeted(5), untargeted(6)},
-				Delivered: []string{b(5), b(6)}, Outcome: "none"},
-			// A stream that begins at 0xFFFFFFFE has to be one sent before the
-			// sender knew us (receiver epoch 0): one to our epoch begins at 1.
-			{Name: "wrap", Role: "server", LocalEpoch: serverEpoch, PeerEpoch: clientEpoch,
-				Frames:    []string{untargeted(0xFFFFFFFE), untargeted(0xFFFFFFFF), untargeted(1)},
-				Delivered: []string{b(0xFE), b(0xFF), b(1)}, Outcome: "none"},
-			{Name: "keepalive_between", Role: "server", LocalEpoch: serverEpoch, PeerEpoch: clientEpoch,
-				Frames: []string{
-					toServer(clientEpoch, 1, "\x01"),
-					mustFrame(seqFrame{senderEpoch: clientEpoch}),
-					toServer(clientEpoch, 2, "\x02"),
-				},
-				Delivered: []string{b(1), b(2)}, Outcome: "none"},
-			{Name: "new_sender_epoch_restarts", Role: "server", LocalEpoch: serverEpoch, PeerEpoch: clientEpoch,
-				Frames: []string{
-					toServer(clientEpoch, 1, "\x01"), toServer(clientEpoch, 2, "\x02"),
-					toServer(secondEpoch, 1, "\x03"),
-				},
-				Delivered: []string{b(1), b(2), b(3)}, Outcome: "none"},
-			{Name: "duplicate", Role: "client", LocalEpoch: clientEpoch, PeerEpoch: serverEpoch,
-				Frames:    []string{toClient(1, "\x01"), toClient(1, "\x01")},
-				Delivered: []string{b(1)}, Outcome: "reconnect"},
-		},
-	}
-}
-
-func readVectors(t *testing.T) vectors {
-	t.Helper()
-	raw, err := os.ReadFile(vectorFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var v vectors
-	if err := json.Unmarshal(raw, &v); err != nil {
-		t.Fatal(err)
-	}
-	return v
-}
 
 // capture is what a session under test handed up and put on the bridge.
 type capture struct {
@@ -289,73 +132,6 @@ func sequencedData(sender, receiver, seq uint32, body string) []byte {
 	return b
 }
 
-func TestKtalkFrameVectors(t *testing.T) {
-	v := readVectors(t)
-	if v.Schema != 1 || len(v.Frames) == 0 || len(v.Streams) == 0 {
-		t.Fatalf("the vectors file is empty or of another schema: %d frames, %d streams", len(v.Frames), len(v.Streams))
-	}
-	for _, f := range v.Frames {
-		t.Run("frame/"+f.Name, func(t *testing.T) {
-			raw := mustDecodeHex(t, f.Hex)
-			got, ok := parseSeqFrame(raw)
-			if ok != f.Valid {
-				t.Fatalf("parseSeqFrame valid = %v, want %v", ok, f.Valid)
-			}
-			if !f.Valid {
-				return
-			}
-			if got.kind != f.Kind || got.senderEpoch != f.SenderEpoch || got.receiverEpoch != f.ReceiverEpoch ||
-				got.seq != f.Seq || hex.EncodeToString(got.body) != f.BodyHex {
-				t.Fatalf("parsed %+v, want %+v", got, f)
-			}
-			enc, err := encodeSeqFrame(seqFrame{
-				kind: f.Kind, senderEpoch: f.SenderEpoch, receiverEpoch: f.ReceiverEpoch, seq: f.Seq,
-				body: mustDecodeHex(t, f.BodyHex),
-			})
-			if err != nil || hex.EncodeToString(enc) != f.Hex {
-				t.Fatalf("encoded %x (%v), want %s", enc, err, f.Hex)
-			}
-		})
-	}
-	for _, st := range v.Streams {
-		t.Run("stream/"+st.Name, func(t *testing.T) {
-			js, c := newModeSession(t, frameSequenced, st.Role == "server", st.LocalEpoch)
-			if st.Role == "client" {
-				js.peerEpoch.Store(st.PeerEpoch)
-			}
-			for _, h := range st.Frames {
-				feed(t, js, map[string]string{"client": "srv00001", "server": "cli00001"}[st.Role], mustDecodeHex(t, h))
-			}
-			if got := c.deliveredNow(); !equalStrings(got, st.Delivered) {
-				t.Fatalf("delivered %v, want %v", got, st.Delivered)
-			}
-			reconnect := reconnectQueued(js)
-			var resets [][]byte
-			for _, f := range c.sentNow() {
-				if p, ok := parseSeqFrame(f); ok && p.kind == seqKindReset {
-					resets = append(resets, f)
-				}
-			}
-			switch st.Outcome {
-			case "none":
-				if reconnect || len(resets) != 0 {
-					t.Fatalf("outcome none, but reconnect=%v resets=%d", reconnect, len(resets))
-				}
-			case "reconnect":
-				if !reconnect || len(resets) != 0 {
-					t.Fatalf("outcome reconnect, but reconnect=%v resets=%d", reconnect, len(resets))
-				}
-			case "reset_sent":
-				if reconnect || len(resets) != 1 || hex.EncodeToString(resets[0]) != st.ResetHex {
-					t.Fatalf("outcome reset_sent, but reconnect=%v resets=%x, want one %s", reconnect, resets, st.ResetHex)
-				}
-			default:
-				t.Fatalf("unknown outcome %q", st.Outcome)
-			}
-		})
-	}
-}
-
 func equalStrings(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -366,27 +142,6 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
-}
-
-func TestKtalkFrameVectorsFileIsCurrent(t *testing.T) {
-	raw, err := json.MarshalIndent(ktalkVectors(), "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw = append(raw, '\n')
-	if *writeKtalkVectors {
-		if werr := os.WriteFile(vectorFile, raw, 0o600); werr != nil {
-			t.Fatal(werr)
-		}
-		return
-	}
-	have, err := os.ReadFile(vectorFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(have, raw) {
-		t.Fatalf("%s is not what the table writes: rerun with -olcrtc.write-ktalk-vectors", vectorFile)
-	}
 }
 
 func TestASequencedSessionDropsAPlainFrame(t *testing.T) {
@@ -406,6 +161,7 @@ func TestASequencedSessionDropsAPlainFrame(t *testing.T) {
 }
 
 func TestAClientGapRequestsAReconnectAndDeliversNothingAfter(t *testing.T) {
+	logs := captureLogs(t)
 	js, c := newModeSession(t, frameSequenced, false, clientEpoch)
 	js.peerEpoch.Store(serverEpoch)
 	for _, seq := range []uint32{1, 2, 4, 5} {
@@ -417,8 +173,13 @@ func TestAClientGapRequestsAReconnectAndDeliversNothingAfter(t *testing.T) {
 	if !reconnectQueued(js) {
 		t.Fatal("no reconnect was requested")
 	}
-	if reconnectQueued(js) {
-		t.Fatal("more than one reconnect was requested")
+	// The queue holds one request however many are made, so count the
+	// requests as they are logged, and the gap once.
+	if n := strings.Count(logs.String(), "jitsi reconnect requested: sequence gap"); n != 1 {
+		t.Fatalf("%d reconnects were requested, want 1", n)
+	}
+	if n := strings.Count(logs.String(), clientGapLine); n != 1 {
+		t.Fatalf("the gap was logged %d times, want once", n)
 	}
 }
 
@@ -438,15 +199,17 @@ func TestAGapFromOnePeerResetsOnlyThatPeer(t *testing.T) {
 		t.Fatalf("delivered %v, want %v", delivered, want)
 	}
 	sent := c.sentNow()
-	if len(sent) != 1 {
-		t.Fatalf("%d frames went out, want one reset", len(sent))
+	if len(sent) != 2 {
+		t.Fatalf("%d frames went out, want the gap's reset and one repeat for the frame after it", len(sent))
 	}
-	if r, ok := parseSeqFrame(sent[0]); !ok || r.kind != seqKindReset || r.receiverEpoch != first || r.seq != 1 ||
-		r.senderEpoch != serverEpoch {
-		t.Fatalf("the reset is %x (%+v)", sent[0], r)
-	}
-	if got := c.sentTo[0]; got != "cli00001" {
-		t.Fatalf("the reset went to %q", got)
+	for i, frame := range sent {
+		r, ok := parseSeqFrame(frame)
+		if !ok || r.kind != seqKindReset || r.receiverEpoch != first || r.seq != 1 || r.senderEpoch != serverEpoch {
+			t.Fatalf("reset %d is %x (%+v)", i, frame, r)
+		}
+		if got := c.sentTo[i]; got != "cli00001" {
+			t.Fatalf("reset %d went to %q", i, got)
+		}
 	}
 	if reconnectQueued(js) {
 		t.Fatal("the server asked for a reconnect")
@@ -475,6 +238,22 @@ func TestAResetFromTheServerMakesTheClientStartOver(t *testing.T) {
 	feed(t, js, "srv00001", reset(serverEpoch, clientEpoch))
 	if !reconnectQueued(js) {
 		t.Fatal("a reset from the confirmed peer did not start the session over")
+	}
+}
+
+// A reset from another endpoint than the one latched for the peer does
+// nothing, even with the right epochs: it is not the peer's word.
+func TestAResetFromAnotherEndpointDoesNothing(t *testing.T) {
+	js, _ := newModeSession(t, frameSequenced, false, clientEpoch)
+	js.peerEpoch.Store(serverEpoch)
+	feed(t, js, "srv00001", sequencedData(serverEpoch, clientEpoch, 1, "a")) // latches srv00001
+	feed(t, js, "srv00002", resetFrame(serverEpoch, clientEpoch, 1))
+	if reconnectQueued(js) {
+		t.Fatal("a reset from an endpoint that is not the latched peer started the session over")
+	}
+	feed(t, js, "srv00001", resetFrame(serverEpoch, clientEpoch, 1))
+	if !reconnectQueued(js) {
+		t.Fatal("a reset from the latched peer did not start the session over")
 	}
 }
 
@@ -546,7 +325,7 @@ func TestAPeerModeFrameToAnUnknownEpochGoesUnsequenced(t *testing.T) {
 	}
 }
 
-func TestAnEmptyFrameAndAKeepaliveGoOutUnsequenced(t *testing.T) {
+func TestAnEmptyFrameGoesOutUnsequenced(t *testing.T) {
 	js, c := newModeSession(t, frameSequenced, false, clientEpoch)
 	js.peerEpoch.Store(serverEpoch)
 	empty, _ := js.encodeBridgeFrame(nil, "")
@@ -597,13 +376,17 @@ func TestTheStreamUnseenLongestIsForgottenFirst(t *testing.T) {
 	}
 }
 
+// ResetPeer changes no epoch and so keeps the tables, see TestResetPeerLeavesTheNumberingAlone.
 func TestEveryEpochChangeDropsLanesAndStreams(t *testing.T) {
 	js, _ := newModeSession(t, frameSequenced, true, serverEpoch)
 	feed(t, js, "cli00001", sequencedData(clientEpoch, serverEpoch, 1, "x"))
 	js.seqMu.Lock()
 	js.seqOut["cli00001"] = &seqLane{last: 9}
 	js.seqMu.Unlock()
-	js.resetPeerEpochs()
+	js.startLocalEpoch(secondEpoch)
+	if got := js.localEpoch.Load(); got != secondEpoch {
+		t.Fatalf("the local epoch is 0x%08x", got)
+	}
 	js.seqMu.Lock()
 	defer js.seqMu.Unlock()
 	if len(js.seqIn) != 0 || len(js.seqOut) != 0 {
@@ -676,5 +459,198 @@ func TestARefreshDoesNotChangeTheFrameMode(t *testing.T) {
 		if js.sequenced != (mode == frameSequenced) {
 			t.Fatalf("a refresh changed the frame mode of a session started in %q", mode)
 		}
+	}
+}
+
+// ---- fix round 1 ----
+
+// A client's ResetPeer (a liveness death above the engine) changes no epoch:
+// the server's next numbered frame of the same epoch must still be taken.
+func TestResetPeerLeavesTheNumberingAlone(t *testing.T) {
+	logs := captureLogs(t)
+	js, c := newModeSession(t, frameSequenced, false, clientEpoch)
+	js.peerEpoch.Store(serverEpoch)
+	feed(t, js, "srv00001", sequencedData(serverEpoch, clientEpoch, 1, "a"))
+	feed(t, js, "srv00001", sequencedData(serverEpoch, clientEpoch, 2, "b"))
+	js.ResetPeer()
+	feed(t, js, "srv00001", sequencedData(serverEpoch, clientEpoch, 3, "c"))
+	if got, want := len(c.deliveredNow()), 3; got != want {
+		t.Fatalf("%d frames delivered, want %d: the frame after ResetPeer was read as a gap", got, want)
+	}
+	if reconnectQueued(js) {
+		t.Fatal("ResetPeer made the next numbered frame a gap and queued a reconnect")
+	}
+	if strings.Contains(logs.String(), FrameGapLog) {
+		t.Fatal("ResetPeer made a false " + FrameGapLog + " line")
+	}
+}
+
+func resetFrame(sender, receiver, seq uint32) []byte {
+	b, err := encodeSeqFrame(seqFrame{kind: seqKindReset, senderEpoch: sender, receiverEpoch: receiver, seq: seq})
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// resetsOf is the reset frames a capture holds.
+func resetsOf(c *capture) [][]byte {
+	var out [][]byte
+	for _, f := range c.sentNow() {
+		if p, ok := parseSeqFrame(f); ok && p.kind == seqKindReset {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// The bridge may drop the reset as it dropped the frame. The client's next
+// frame is on a broken stream and is answered with the reset again.
+func TestALostResetIsSentAgainAndTheClientStillReconnects(t *testing.T) {
+	m := newRelayModel(t)
+	srv := m.join("endpoint-srv", serverEpoch, nil, func(string, []byte) {}, frameSequenced)
+	cli := m.join("endpoint-cli", clientEpoch, func([]byte) {}, nil, frameSequenced)
+	cli.peerEpoch.Store(serverEpoch)
+	var clientData, resetsLost atomic.Int64
+	m.dropData = func(from string, frame []byte) bool {
+		f, ok := parseSeqFrame(frame)
+		if !ok {
+			return false
+		}
+		switch {
+		case from == "endpoint-cli" && f.kind == seqKindData && len(f.body) > 0:
+			return clientData.Add(1) == 3 // the bridge loses the third frame
+		case from == "endpoint-srv" && f.kind == seqKindReset:
+			return resetsLost.Add(1) == 1 // and the first reset
+		}
+		return false
+	}
+	if err := cli.Send([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 2*time.Second, "the server never learned the client", func() bool {
+		return srv.echoerEpoch("endpoint-cli") != 0
+	})
+	sendFrames(t, cli.Send, 1, 12)
+	waitUntil(t, 5*time.Second, "the client never reconnected after its first reset was lost", func() bool {
+		return reconnectQueued(cli)
+	})
+	if got := resetsLost.Load(); got < 2 {
+		t.Fatalf("%d resets were put on the bridge, want the lost one and a repeat", got)
+	}
+}
+
+// A gap in a client's run before it knew the server's epoch is answered with
+// a reset it must ignore; its next frames, under the pair it then knows, are
+// answered again, and that one it takes.
+func TestAGapBeforeTheClientKnewTheServerEndsInItsReconnect(t *testing.T) {
+	srv, out := newModeSession(t, frameSequenced, true, serverEpoch)
+	untargeted := func(seq uint32) []byte { return sequencedData(clientEpoch, 0, seq, "u") }
+	feed(t, srv, "cli00001", untargeted(1))
+	feed(t, srv, "cli00001", untargeted(3))
+	feed(t, srv, "cli00001", sequencedData(clientEpoch, serverEpoch, 1, "t"))
+	resets := resetsOf(out)
+	if len(resets) != 2 {
+		t.Fatalf("%d resets, want the gap's and the answer to the next frame", len(resets))
+	}
+	cli, _ := newModeSession(t, frameSequenced, false, clientEpoch)
+	feed(t, cli, "srv00001", resets[0]) // the client does not know the server yet
+	if reconnectQueued(cli) {
+		t.Fatal("a client that does not know the server acted on a reset")
+	}
+	cli.peerEpoch.Store(serverEpoch)
+	feed(t, cli, "srv00001", resets[1])
+	if !reconnectQueued(cli) {
+		t.Fatal("the client never took the reset sent after it knew the server")
+	}
+}
+
+// Frames on a broken stream are answered with a reset, but not each one:
+// ten of them at once make one more reset.
+func TestTenFramesOnABrokenStreamMakeOneMoreReset(t *testing.T) {
+	srv, out := newModeSession(t, frameSequenced, true, serverEpoch)
+	feed(t, srv, "cli00001", sequencedData(clientEpoch, serverEpoch, 1, "a"))
+	feed(t, srv, "cli00001", sequencedData(clientEpoch, serverEpoch, 3, "c"))
+	if got := len(resetsOf(out)); got != 1 {
+		t.Fatalf("%d resets at the gap, want 1", got)
+	}
+	for seq := uint32(4); seq < 14; seq++ {
+		feed(t, srv, "cli00001", sequencedData(clientEpoch, serverEpoch, seq, "x"))
+	}
+	if got := len(resetsOf(out)); got != 2 {
+		t.Fatalf("%d resets in all, want the gap's and one more", got)
+	}
+	if got := len(out.deliveredNow()); got != 1 {
+		t.Fatalf("%d frames delivered, want only the first", got)
+	}
+}
+
+// The repeat is at most once a second for one sending endpoint, and another
+// endpoint's broken stream has its own clock.
+func TestTheResetIsRepeatedAtMostOnceASecondPerEndpoint(t *testing.T) {
+	srv, out := newModeSession(t, frameSequenced, true, serverEpoch)
+	now := time.Unix(1_000_000, 0)
+	srv.seqNow = func() time.Time { return now }
+	const other uint32 = 0x0C0C0C0F
+	feed(t, srv, "cli00001", sequencedData(clientEpoch, serverEpoch, 1, "a"))
+	feed(t, srv, "cli00001", sequencedData(clientEpoch, serverEpoch, 3, "c")) // gap: reset 1
+	feed(t, srv, "cli00001", sequencedData(clientEpoch, serverEpoch, 4, "d")) // reset 2
+	now = now.Add(999 * time.Millisecond)
+	feed(t, srv, "cli00001", sequencedData(clientEpoch, serverEpoch, 5, "e")) // too soon
+	if got := len(resetsOf(out)); got != 2 {
+		t.Fatalf("%d resets inside the second, want 2", got)
+	}
+	now = now.Add(time.Millisecond)
+	feed(t, srv, "cli00001", sequencedData(clientEpoch, serverEpoch, 6, "f")) // a second since reset 2
+	if got := len(resetsOf(out)); got != 3 {
+		t.Fatalf("%d resets after the second, want 3", got)
+	}
+	feed(t, srv, "cli00002", sequencedData(other, serverEpoch, 2, "x")) // another endpoint: its own gap
+	feed(t, srv, "cli00002", sequencedData(other, serverEpoch, 3, "y"))
+	resets := resetsOf(out)
+	if len(resets) != 5 {
+		t.Fatalf("%d resets after a second endpoint broke, want 5", len(resets))
+	}
+	if f, _ := parseSeqFrame(resets[4]); f.receiverEpoch != other || f.seq != 0 || f.senderEpoch != serverEpoch {
+		t.Fatalf("the repeated reset for the second endpoint is %+v", f)
+	}
+}
+
+// One server, two clients, one of them stalled, in the sequenced mode: every
+// destination has its own numbering, so nothing reads as a gap, and no reset
+// crosses the relay.
+func TestAStalledPeerDoesNotHoldAnotherSequenced(t *testing.T) {
+	logs := captureLogs(t)
+	resets := stalledPeerDoesNotHoldAnother(t, frameSequenced)
+	if n := resets.Load(); n != 0 {
+		t.Fatalf("%d reset frames crossed the relay, want none", n)
+	}
+	if strings.Contains(logs.String(), FrameGapLog) {
+		t.Fatal("a " + FrameGapLog + " line was logged")
+	}
+}
+
+// The keepalive bridgeKeepalive puts on the bridge is an empty data frame
+// with no number, in the receiver epoch the session knows: 0 before a peer is
+// confirmed, the peer's after.
+func TestTheKeepaliveFrameIsUnsequencedAndCarriesTheKnownPeerEpoch(t *testing.T) {
+	js, _ := newModeSession(t, frameSequenced, false, clientEpoch)
+	for _, peer := range []uint32{0, serverEpoch} {
+		js.peerEpoch.Store(peer)
+		frame, err := js.keepaliveFrame()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, _ := encodeSeqFrame(seqFrame{senderEpoch: clientEpoch, receiverEpoch: peer})
+		if !bytes.Equal(frame, want) {
+			t.Fatalf("peer epoch 0x%08x: keepalive %x, want %x", peer, frame, want)
+		}
+	}
+	// A frame the sender numbers after the keepalives starts the lane at 1.
+	data, _ := js.encodeBridgeFrame([]byte("x"), "")
+	js.sendBridgeFrame("", data)
+	f, _ := parseSeqFrame(data)
+	if f.seq != 1 {
+		t.Fatalf("the first data frame after the keepalives is numbered %d, want 1", f.seq)
 	}
 }

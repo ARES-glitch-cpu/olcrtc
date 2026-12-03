@@ -104,6 +104,8 @@ type Session struct {
 	seqOut    map[string]*seqLane
 	seqIn     map[string]*seqStream
 	seqTick   uint64
+	// seqNow stands in for the clock of the reset repeat in tests.
+	seqNow func() time.Time
 	// refresh issues fresh credentials before every rejoin; nil keeps the
 	// session's own.
 	refresh func(context.Context) (engine.Credentials, error)

@@ -53,6 +53,12 @@ func (s *Session) rtpKeepalive(pcCtx context.Context, track *webrtc.TrackLocalSt
 	}
 }
 
+// keepaliveFrame is the keepalive: an empty data frame, never numbered, in
+// the receiver epoch the session knows.
+func (s *Session) keepaliveFrame() ([]byte, error) {
+	return s.encodeBridgeFrame(nil, "")
+}
+
 // bridgeKeepalive sends an empty epoch frame over either colibri-ws or SCTP.
 func (s *Session) bridgeKeepalive() {
 	const interval = 10 * time.Second
@@ -70,7 +76,7 @@ func (s *Session) bridgeKeepalive() {
 			if jSess == nil {
 				continue
 			}
-			frame, err := s.encodeBridgeFrame(nil, "")
+			frame, err := s.keepaliveFrame()
 			if err != nil {
 				continue
 			}

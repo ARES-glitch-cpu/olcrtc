@@ -51,7 +51,7 @@ func (s *Session) reconnect(ctx context.Context) error {
 
 	s.bridgeReady.Store(false)
 	s.teardownPC()
-	s.localEpoch.Store(randomEpoch())
+	s.startLocalEpoch(randomEpoch())
 	s.peerEpoch.Store(0)
 	s.resetPeerEpochs()
 	s.drainSendQueue()
@@ -125,7 +125,7 @@ func (s *Session) reconnectFull(ctx context.Context) error {
 	if old := s.setJSession(nil); old != nil {
 		s.closeJSession(old)
 	}
-	s.localEpoch.Store(randomEpoch())
+	s.startLocalEpoch(randomEpoch())
 	s.peerEpoch.Store(0)
 	s.resetPeerEpochs()
 	s.drainSendQueue()
