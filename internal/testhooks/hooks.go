@@ -8,6 +8,7 @@ package testhooks
 import (
 	"context"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
@@ -97,4 +98,28 @@ func AllowPrivateTargets() bool {
 	}
 	logger.Infof("testhooks: the egress policy is off, private targets allowed")
 	return true
+}
+
+// jitsiRelayWindowEnv names the variable RelayWindowFixed reads.
+const jitsiRelayWindowEnv = "OLCRTC_TEST_JITSI_RELAY_WINDOW"
+
+// RelayWindowFixed is OLCRTC_TEST_JITSI_RELAY_WINDOW as a byte count: a Jitsi
+// session then keeps every relay window at that size instead of sizing it per
+// leg, which is how the live A/B puts the old 512 KiB window back. Unset, zero
+// or not a number gives 0, no fixed window; the last is logged, so a mistyped
+// size does not pass for a run of the fixed window.
+func RelayWindowFixed() uint64 {
+	v := os.Getenv(jitsiRelayWindowEnv)
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.ParseUint(v, 10, 64)
+	if err != nil {
+		logger.Warnf("testhooks: %s=%q ignored: %v", jitsiRelayWindowEnv, v, err)
+		return 0
+	}
+	if n > 0 {
+		logger.Infof("testhooks: the Jitsi relay window is fixed at %d bytes", n)
+	}
+	return n
 }

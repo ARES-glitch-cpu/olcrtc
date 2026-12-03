@@ -24,6 +24,7 @@ import (
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
 	"github.com/openlibrecommunity/olcrtc/internal/logger"
 	"github.com/openlibrecommunity/olcrtc/internal/protect"
+	"github.com/openlibrecommunity/olcrtc/internal/relaywin"
 )
 
 const (
@@ -113,18 +114,14 @@ type Session struct {
 	// ai-generated: the seam the relay window's tests drive sessions
 	// through (olcrtc#15).
 	sendHook func(to string, frame []byte) error
-	// relayWin holds the end-to-end window toward each destination, see
-	// relaywindow.go. relayCount is every byte counted against a window
-	// since the session began, where a new window's count starts. relayWake
-	// (buffered 1) wakes a sender waitRelayRoom holds. relayTiming shortens
-	// the window's timers in tests.
+	// relayWins holds the end-to-end window toward each destination, sized
+	// per leg (internal/relaywin), see relaywindow.go. relayTiming is the
+	// timing it was made with; a test shortens the window's timers by
+	// replacing both.
 	//
 	// ai-generated: the relay window's state (olcrtc#15).
-	relayMu     sync.Mutex
-	relayWin    map[string]*relayState
-	relayCount  uint64
-	relayWake   chan struct{}
-	relayTiming relayTiming
+	relayWins   *relaywin.Windows
+	relayTiming relaywin.Timing
 	// askVideo stands in for the session's RequestVideo in tests; nil means
 	// the real one. See requestPeerVideo.
 	//
@@ -205,6 +202,7 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 		name = defaultNick
 	}
 
+	timing := sessionRelayTiming()
 	runCtx, cancel := context.WithCancel(context.Background())
 	s := &Session{
 		host:                host,
@@ -220,8 +218,8 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 		requireTargetedPeer: cfg.RequireTargetedPeer,
 		sendQueue:           make(chan []byte, defaultSendQueueSize),
 		peerQueues:          make(map[string]*peerQueue),
-		relayWin:            make(map[string]*relayState),
-		relayWake:           make(chan struct{}, 1),
+		relayTiming:         timing,
+		relayWins:           relaywin.New(timing),
 		peerWake:            make(chan struct{}, 1),
 		peerEpochs:          make(map[string]uint32),
 		jSessReady:          make(chan struct{}),

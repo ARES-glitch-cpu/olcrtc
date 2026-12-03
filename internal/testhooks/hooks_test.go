@@ -38,3 +38,20 @@ func TestDropProviderAfterIsFreeWithoutDelay(t *testing.T) {
 		t.Fatalf("DropProviderAfter took %v with no drop configured", d)
 	}
 }
+
+// The fixed Jitsi relay window is a hook of the tagged build alone: whatever
+// the environment says, a release build sizes its windows per leg.
+func TestRelayWindowFixedFollowsTheBuild(t *testing.T) {
+	t.Setenv("OLCRTC_TEST_JITSI_RELAY_WINDOW", "524288")
+	want := uint64(0)
+	if tagged {
+		want = 524288
+	}
+	if got := RelayWindowFixed(); got != want {
+		t.Fatalf("RelayWindowFixed() = %d, want %d for this build", got, want)
+	}
+	t.Setenv("OLCRTC_TEST_JITSI_RELAY_WINDOW", "abc")
+	if got := RelayWindowFixed(); got != 0 {
+		t.Fatalf("RelayWindowFixed() = %d for an unparsable value, want 0", got)
+	}
+}

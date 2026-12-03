@@ -268,7 +268,7 @@ func (s *Session) drainPeerQueuesRetry() <-chan time.Time {
 	if !s.drainPeerQueues() {
 		return nil
 	}
-	return time.After(s.relayTiming.retryAfter())
+	return time.After(s.relayWins.Timing().Retry)
 }
 
 // drainPeerQueues sends one frame per peer per pass, round-robin, until
@@ -327,9 +327,7 @@ func (s *Session) reapPeerQueues() {
 		if pq.refs == 0 && len(pq.ch) == 0 && pq.lastUsed.Before(cutoff) {
 			delete(s.peerQueues, id)
 			// ai-generated: the peer's relay window goes with its queue.
-			s.relayMu.Lock()
-			delete(s.relayWin, id)
-			s.relayMu.Unlock()
+			s.relayWins.Reset(id)
 		}
 	}
 }

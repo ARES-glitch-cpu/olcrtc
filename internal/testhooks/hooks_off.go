@@ -23,3 +23,7 @@ func DropProviderAfter(context.Context, func()) {}
 // environment says: a release server always keeps its egress policy.
 // ai-generated (egress hardening).
 func AllowPrivateTargets() bool { return false }
+
+// RelayWindowFixed is 0 in a build without the hooks: a release session sizes
+// its relay windows per leg whatever the environment says.
+func RelayWindowFixed() uint64 { return 0 }
