@@ -99,14 +99,19 @@ func (s *Session) reinitiateBridge(ctx context.Context, jSess *j.Session) error 
 	needBridge := s.onData != nil || s.onPeerData != nil
 	wantVideo := s.shouldRequestVideo()
 	sctpBridge := (needBridge || wantVideo) && jSess.ColibriWS == ""
+	var att *attempt
 	if s.shouldNegotiatePC(needBridge) || wantVideo {
-		if err := s.negotiatePC(ctx, jSess, sctpBridge); err != nil {
+		var err error
+		if att, err = s.negotiatePC(ctx, jSess, sctpBridge); err != nil {
 			logger.Warnf("jitsi: negotiate after reinitiate failed: %v - full reconnect", s.withhold(err))
 			return s.reconnectFull(ctx)
 		}
 	}
 	if sctpBridge {
-		if err := s.openBridgeSCTP(ctx, jSess); err != nil {
+		bctx, stop := att.join(ctx)
+		err := s.openBridgeSCTP(bctx, jSess)
+		stop()
+		if err != nil {
 			logger.Warnf("jitsi: bridge after reinitiate failed: %v - full reconnect", s.withhold(err))
 			return s.reconnectFull(ctx)
 		}

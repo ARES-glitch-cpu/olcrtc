@@ -138,6 +138,7 @@ func ICERelayTURNS443() bool {
 	case "":
 		return false
 	case "turns443":
+		logger.Infof("testhooks: ICE is relay-only over turns:443")
 		return true
 	}
 	logger.Warnf("testhooks: %s=%q ignored", iceRelayEnv, v)

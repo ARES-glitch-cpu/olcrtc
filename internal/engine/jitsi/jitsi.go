@@ -101,6 +101,9 @@ type Session struct {
 	// relayDeadline is how long a relay pair may take to bring SCTP up; zero
 	// takes relaySCTPDeadline. Tests shorten it.
 	relayDeadline time.Duration
+	// cur is the session's current attempt (turnhosts.go); a bridge wait that
+	// ends for another one asks for nothing.
+	cur atomic.Pointer[attempt]
 	// sctpPending is set while a bridge SCTP is being opened on the current
 	// peer connection.
 	sctpPending atomic.Bool

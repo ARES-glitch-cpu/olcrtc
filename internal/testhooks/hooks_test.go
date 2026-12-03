@@ -62,6 +62,10 @@ func TestICERelayTURNS443FollowsTheBuild(t *testing.T) {
 	if got := ICERelayTURNS443(); got != tagged {
 		t.Fatalf("ICERelayTURNS443() = %v, want %v for this build", got, tagged)
 	}
+	t.Setenv("OLCRTC_TEST_ICE_RELAY", "")
+	if ICERelayTURNS443() {
+		t.Fatal("ICERelayTURNS443() true for an empty value")
+	}
 	t.Setenv("OLCRTC_TEST_ICE_RELAY", "x")
 	if ICERelayTURNS443() {
 		t.Fatal("ICERelayTURNS443() true for an unknown value")
