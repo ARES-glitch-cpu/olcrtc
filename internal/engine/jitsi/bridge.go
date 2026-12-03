@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"time"
 
@@ -52,7 +53,36 @@ func (s *Session) openBridgeWS(ctx context.Context, jSess *j.Session) error {
 }
 
 func (s *Session) openBridgeSCTP(ctx context.Context, jSess *j.Session) error {
-	return s.openBridge(ctx, jSess, " sctp", "sctp", jSess.WaitBridgeSCTP)
+	wait := s.waitSCTP
+	if wait == nil {
+		wait = func(ctx context.Context, sess *j.Session) error { return sess.WaitBridgeSCTP(ctx) }
+	}
+	return s.openBridge(ctx, jSess, " sctp", "sctp", func(ctx context.Context) error { return wait(ctx, jSess) })
+}
+
+// whyEnded is the context's cause when err is that context ending (j returns
+// ctx.Err(), which says "canceled" and not why), else err.
+func whyEnded(ctx context.Context, err error) error {
+	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+		return fmt.Errorf("%w", context.Cause(ctx))
+	}
+	return err
+}
+
+// openAttemptBridge opens the SCTP bridge of att's peer connection on a
+// context that also ends with the attempt, so a relay pair that carried no
+// SCTP ends the wait at once. A wait that ends for an attempt the session has
+// left reports errAttemptSuperseded. It is the one place completeJingleSetup
+// and reinitiateBridge hand their context to the bridge wait.
+func (s *Session) openAttemptBridge(ctx context.Context, jSess *j.Session, att *attempt) error {
+	bctx, stop := att.join(ctx)
+	err := s.openBridgeSCTP(bctx, jSess)
+	stop()
+	if err != nil {
+		return s.bridgeEnded(att, err)
+	}
+	s.sctpPending.Store(false)
+	return nil
 }
 
 func (s *Session) openBridge(
@@ -66,7 +96,7 @@ func (s *Session) openBridge(
 	err := open(bctx)
 	bcancel()
 	if err != nil {
-		return fmt.Errorf("open bridge%s: %w", errorSuffix, err)
+		return fmt.Errorf("open bridge%s: %w", errorSuffix, whyEnded(bctx, err))
 	}
 	s.peerEndpoint.Store(nil)
 	s.peerVideoSSRC.Store(0)

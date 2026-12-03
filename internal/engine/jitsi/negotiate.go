@@ -82,13 +82,9 @@ func (s *Session) completeJingleSetup(ctx context.Context, jSess *j.Session) err
 		}
 	}
 	if sctpBridge {
-		bctx, stop := att.join(ctx)
-		err := s.openBridgeSCTP(bctx, jSess)
-		stop()
-		if err != nil {
-			return s.bridgeEnded(att, err)
+		if err := s.openAttemptBridge(ctx, jSess, att); err != nil {
+			return err
 		}
-		s.sctpPending.Store(false)
 	}
 
 	s.goLaunch(s.recvLoop)
@@ -462,6 +458,11 @@ func (s *Session) handleAttemptState(att *attempt, state webrtc.PeerConnectionSt
 	logger.Debugf("jitsi pc state: %s", state.String())
 	if state == webrtc.PeerConnectionStateFailed && !s.closed.Load() {
 		s.noteFailedICE(att)
+		if s.cur.Load() != att {
+			// A replaced attempt's connection has nothing to say about the
+			// session's current one.
+			return
+		}
 		s.requestReconnect("jitsi peer connection failed")
 	}
 }

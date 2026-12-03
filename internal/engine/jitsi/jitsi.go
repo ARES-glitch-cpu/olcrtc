@@ -104,6 +104,9 @@ type Session struct {
 	// cur is the session's current attempt (turnhosts.go); a bridge wait that
 	// ends for another one asks for nothing.
 	cur atomic.Pointer[attempt]
+	// waitSCTP stands in for the library's bridge wait in tests; nil means
+	// the real one.
+	waitSCTP func(ctx context.Context, jSess *j.Session) error
 	// sctpPending is set while a bridge SCTP is being opened on the current
 	// peer connection.
 	sctpPending atomic.Bool

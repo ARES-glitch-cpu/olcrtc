@@ -108,10 +108,7 @@ func (s *Session) reinitiateBridge(ctx context.Context, jSess *j.Session) error 
 		}
 	}
 	if sctpBridge {
-		bctx, stop := att.join(ctx)
-		err := s.openBridgeSCTP(bctx, jSess)
-		stop()
-		if err != nil {
+		if err := s.openAttemptBridge(ctx, jSess, att); err != nil {
 			logger.Warnf("jitsi: bridge after reinitiate failed: %v - full reconnect", s.withhold(err))
 			return s.reconnectFull(ctx)
 		}

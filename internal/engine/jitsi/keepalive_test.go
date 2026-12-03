@@ -278,7 +278,9 @@ func TestPeerConnectionFailureRequestsReconnect(t *testing.T) {
 	var endedReason string
 	js.SetEndedCallback(func(reason string) { endedReason = reason })
 
-	js.handleAttemptState(js.newAttempt(), webrtc.PeerConnectionStateFailed)
+	att := js.newAttempt()
+	js.cur.Store(att)
+	js.handleAttemptState(att, webrtc.PeerConnectionStateFailed)
 
 	if endedReason != "" {
 		t.Fatalf("peer failure ended session: %q", endedReason)

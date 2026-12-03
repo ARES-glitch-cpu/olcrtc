@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -11,8 +12,7 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
-
-	"github.com/openlibrecommunity/olcrtc/internal/logger"
+	"github.com/zarazaex69/j"
 )
 
 // ai-generated: whole file (Kontur Talk engine, Task 7).
@@ -192,6 +192,7 @@ func relayTestSession(t *testing.T, signal bool) (*Session, *attempt) {
 	_, host := s.turns.offer(turnServers())
 	att := s.newAttempt()
 	att.host = host
+	s.cur.Store(att)
 	s.sctpPending.Store(true)
 	return s, att
 }
@@ -410,59 +411,132 @@ func TestAnAttemptMadeBesideALiveOneIsWatched(t *testing.T) {
 	}
 }
 
-// F2: a bridge wait on the attempt's context ends at the deadline plus a
-// margin, with the session reconnecting, and the next attempt gets the next
-// host; the error goes to the log through withhold.
-func TestTheBridgeWaitEndsWithItsAttempt(t *testing.T) {
+// waitLikeJ stands in for the library's bridge wait: it blocks on its context
+// and returns the context's error, as j's WaitBridgeSCTP does (not the cause),
+// wrapped with the endpoint and the token as a real dial error would be.
+func waitLikeJ(ctx context.Context, _ *j.Session) error {
+	<-ctx.Done()
+	return fmt.Errorf("wait on %s with tok-0123456789abcdef: %w", fakeSignal, ctx.Err())
+}
+
+// F2/G2: the attempt's bridge wait (the one function both completeJingleSetup
+// and reinitiateBridge hand their context to) runs on the attempt's joined
+// context: with the caller's context alive and the session reconnecting, it
+// ends with the watch's deadline, says why, and the line written through
+// withhold names neither a secret nor "context canceled".
+func TestTheBridgeWaitEndsWithItsAttemptAndSaysWhy(t *testing.T) {
 	logs := captureLogs(t)
 	s, att := relayTestSession(t, true)
 	s.reconnecting.Store(true)
 	s.relayDeadline = 50 * time.Millisecond
+	s.waitSCTP = waitLikeJ
 	s.onICEConnected(att, relayNoSCTP)
-	bctx, stop := att.join(t.Context())
-	defer stop()
-	start := time.Now()
-	err := s.openBridge(bctx, nil, " sctp", "sctp", func(ctx context.Context) error {
-		<-ctx.Done()
-		return fmt.Errorf("wait on %s: %w", fakeSignal, context.Cause(ctx))
-	})
-	if err == nil {
-		t.Fatal("the wait succeeded")
-	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Fatalf("the wait took %v, want about the deadline", d)
+	done := make(chan error, 1)
+	go func() { done <- s.openAttemptBridge(t.Context(), nil, att) }()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the wait did not end with its attempt (it was handed the caller's context)")
 	}
 	if !errors.Is(err, errRelayNoSCTP) {
-		t.Fatalf("error %v does not carry the cause", err)
+		t.Fatalf("error %q does not carry the cause", err)
 	}
-	logger.Warnf("jitsi: bridge failed: %v", s.withhold(err))
-	assertNone(t, "the log", logs.String())
+	if errors.Is(err, errAttemptSuperseded) {
+		t.Fatal("the current attempt's wait was called superseded")
+	}
+	s.SetShouldReconnect(func() bool { return true })
+	s.setupFailed(err)
+	text := logs.String()
+	if !strings.Contains(text, "jitsi: jingle setup failed: ") || !strings.Contains(text, errRelayNoSCTP.Error()) ||
+		strings.Contains(text, "context canceled") {
+		t.Fatalf("log:\n%s", text)
+	}
+	assertNone(t, "the log", text)
 	if out, host := s.turns.offer(turnServers()); host != "h2" || slices.Contains(urlsOf(out), "turns:h1:443?transport=tcp") {
 		t.Fatalf("the next attempt is offered %q", host)
 	}
 }
 
-// F2: on a first join exactly one reconnect is requested, and a later end of
-// a superseded attempt's wait requests none.
+// F2/G2: a first join asks for exactly one reconnect; a wait that ends late
+// for a superseded attempt asks for none (bridgeEnded is consulted).
 func TestAFirstJoinRotationRequestsOneReconnect(t *testing.T) {
 	s, att := relayTestSession(t, true)
 	var asked atomic.Int32
 	s.SetShouldReconnect(func() bool { asked.Add(1); return true })
-	s.cur.Store(att)
+	s.waitSCTP = waitLikeJ
 	s.onICEConnected(att, relayNoSCTP)
-	if !endedWithin(att, 500*time.Millisecond) {
-		t.Fatal("the attempt did not end")
-	}
-	err := s.bridgeEnded(att, fmt.Errorf("open bridge sctp: %w", context.Cause(att.ctx)))
-	s.setupFailed(err)
+	s.setupFailed(s.openAttemptBridge(t.Context(), nil, att))
 	if n := asked.Load(); n != 1 {
 		t.Fatalf("%d reconnects asked, want 1", n)
 	}
-	// the session moves on to a new attempt; the old one's wait ends late
+	// the session moves on; the old attempt's wait ends late
+	old := s.newAttempt()
+	s.cur.Store(old)
 	s.cur.Store(s.newAttempt())
-	late := s.bridgeEnded(att, errors.New("open bridge sctp: deadline"))
-	s.setupFailed(late)
+	s.waitSCTP = func(context.Context, *j.Session) error { return errors.New("deadline") }
+	err := s.openAttemptBridge(t.Context(), nil, old)
+	if !errors.Is(err, errAttemptSuperseded) {
+		t.Fatalf("error %v, want superseded", err)
+	}
+	s.setupFailed(err)
 	if n := asked.Load(); n != 1 {
 		t.Fatalf("a superseded attempt's wait asked again: %d", n)
+	}
+}
+
+// A bridge that opens clears sctpPending and returns nil.
+func TestAnOpenedBridgeClearsSCTPPending(t *testing.T) {
+	s, att := relayTestSession(t, true)
+	s.waitSCTP = func(context.Context, *j.Session) error { return nil }
+	if err := s.openAttemptBridge(t.Context(), nil, att); err != nil {
+		t.Fatal(err)
+	}
+	if s.sctpPending.Load() {
+		t.Fatal("sctpPending is still set")
+	}
+}
+
+// completeJingleSetup and reinitiateBridge need a live j.Session (they read its
+// ColibriWS and negotiate a real peer connection), so they cannot be driven
+// here; both must hand the wait to openAttemptBridge and never to the
+// library's wait directly, which this source check holds them to.
+func TestBothBridgeWaitsGoThroughTheAttempt(t *testing.T) {
+	for _, file := range []string{"negotiate.go", "reconnect.go"} {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), "s.openAttemptBridge(ctx, jSess, att)") {
+			t.Errorf("%s does not call openAttemptBridge with its attempt", file)
+		}
+		if strings.Contains(string(src), "s.openBridgeSCTP(") {
+			t.Errorf("%s hands the library's bridge wait a context of its own", file)
+		}
+	}
+}
+
+// G1: a state from an attempt that is not the session's current one asks for
+// nothing; the current one's Failed asks exactly once. Plain sessions too.
+func TestASupersededAttemptsFailedRequestsNothing(t *testing.T) {
+	for _, signal := range []bool{true, false} {
+		t.Run(fmt.Sprintf("signal=%v", signal), func(t *testing.T) {
+			s, a := relayTestSession(t, signal)
+			var asked atomic.Int32
+			s.SetShouldReconnect(func() bool { asked.Add(1); return true })
+			b := s.newAttempt()
+			s.cur.Store(b)
+			s.handleAttemptState(a, webrtc.PeerConnectionStateFailed)
+			if n := asked.Load(); n != 0 {
+				t.Fatalf("a superseded attempt's Failed asked %d times", n)
+			}
+			if b.ctx.Err() != nil || b.blamed.Load() {
+				t.Fatal("the current attempt was touched")
+			}
+			s.handleAttemptState(b, webrtc.PeerConnectionStateFailed)
+			if n := asked.Load(); n != 1 {
+				t.Fatalf("the current attempt's Failed asked %d times, want 1", n)
+			}
+		})
 	}
 }
