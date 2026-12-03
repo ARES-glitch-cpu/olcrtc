@@ -39,6 +39,7 @@ type fakeTalk struct {
 
 	f        *fakeJitsi
 	leaves   atomic.Int32
+	joined   atomic.Int32 // self-presences confirmed
 	mu       sync.Mutex
 	queries  []string
 	upgrades []http.Header
@@ -129,6 +130,9 @@ func (ft *fakeTalk) AcceptJoin() {
 // Leaves is how many MUC leaves the fake has confirmed.
 func (ft *fakeTalk) Leaves() int { return int(ft.leaves.Load()) }
 
+// Joined is how many joins the fake has confirmed.
+func (ft *fakeTalk) Joined() int { return int(ft.joined.Load()) }
+
 // serveLogin answers one stream: the ANONYMOUS login, the focus, the
 // extdisco refusal, the self-presence and every leave.
 func (ft *fakeTalk) serveLogin(conn *websocket.Conn) {
@@ -179,6 +183,7 @@ func (ft *fakeTalk) serveLogin(conn *websocket.Conn) {
 			to, _, _ := strings.Cut(rest, `"`)
 			say("<presence from='" + to + "' type='unavailable' xmlns='jabber:client'/>")
 		case strings.HasPrefix(msg, "<presence"):
+			ft.joined.Add(1)
 			_, rest, _ := strings.Cut(msg, `to="`)
 			to, _, _ := strings.Cut(rest, `"`)
 			say("<presence from='" + to + "' xmlns='jabber:client'>" +

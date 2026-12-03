@@ -111,9 +111,10 @@ func TestAFullReconnectClosedDuringTheSetupLeavesNoPeerConnection(t *testing.T) 
 	defer cancel()
 	pcs := make(chan *webrtc.PeerConnection, 1)
 	go func() {
-		for len(ft.Queries()) == 0 { // the join has begun
+		for ft.Joined() == 0 { // the room is joined; the wait for jingle begins
 			time.Sleep(2 * time.Millisecond)
 		}
+		time.Sleep(100 * time.Millisecond) // the join call returns and the wait starts
 		_ = s.Close()
 		pcs <- installedPC(t, s)
 		cancel()
