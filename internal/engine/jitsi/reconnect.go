@@ -65,6 +65,9 @@ func (s *Session) reconnect(ctx context.Context) error {
 	if err := s.refreshCredentials(ctx); err != nil {
 		return err
 	}
+	if s.closed.Load() {
+		return ErrSessionClosed
+	}
 	logger.Infof("jitsi: rejoin %s (non-blocking) ...", s.where())
 	joinCtx, joinCancel := context.WithTimeout(ctx, reconnectJoinTimeout)
 	// ai-generated: through joinMUC like Connect, since a session that needed
@@ -124,6 +127,15 @@ func (s *Session) reinitiateBridge(ctx context.Context, jSess *j.Session) error 
 // reconnectFull parks a joined MUC and returns errNoPeer when Jicofo has no
 // second participant yet. The shared Reconnector treats that as non-failure.
 func (s *Session) reconnectFull(ctx context.Context) error {
+	// A closed session asks for no credentials and joins nothing.
+	if s.closed.Load() {
+		return ErrSessionClosed
+	}
+	// The connection this rejoin replaces (a reinitiate's, whose bridge did
+	// not open) is closed first, or its ICE agent and TURN allocation would
+	// live until the process ends. Nothing below uses it: the bridge is not
+	// ready here. With no connection this does nothing.
+	s.teardownPC()
 	if old := s.setJSession(nil); old != nil {
 		s.closeJSession(old)
 	}
@@ -135,6 +147,9 @@ func (s *Session) reconnectFull(ctx context.Context) error {
 	const fullReconnectTimeout = 60 * time.Second
 	if err := s.refreshCredentials(ctx); err != nil {
 		return err
+	}
+	if s.closed.Load() {
+		return ErrSessionClosed
 	}
 	logger.Infof("jitsi: full reconnect %s as %s ...", s.where(), s.name)
 
@@ -150,6 +165,7 @@ func (s *Session) reconnectFull(ctx context.Context) error {
 	bcancel()
 	if err != nil {
 		if !s.installSession(jSess) {
+			s.teardownPC()
 			return ErrSessionClosed
 		}
 		s.goLaunch(s.waitForJingle)
@@ -161,6 +177,7 @@ func (s *Session) reconnectFull(ctx context.Context) error {
 		return s.withhold(fmt.Errorf("jitsi setup after full reconnect: %w", err))
 	}
 	if !s.installSession(jSess) {
+		s.teardownPC()
 		return ErrSessionClosed
 	}
 	s.finishReconnect(jSess, "full")
