@@ -328,6 +328,7 @@ func (s *Session) reapPeerQueues() {
 			delete(s.peerQueues, id)
 			// ai-generated: the peer's relay window goes with its queue.
 			s.relayWins.Reset(id)
+			s.dropSeqLane(id)
 		}
 	}
 }
@@ -349,6 +350,7 @@ func (s *Session) sendBridgeFrame(to string, data []byte) {
 	if !s.waitBridgeRoom() || (s.onPeerData == nil && !s.waitRelayRoom(to, data)) || !s.outboundFrameCurrent(data) {
 		return
 	}
+	s.stampSeq(to, data)
 	if err := send(to, data); err != nil {
 		if s.closed.Load() {
 			return
@@ -593,15 +595,22 @@ func (s *Session) deliverBridgeMessageGen(gen uint64, msg j.BridgeMessage, ok bo
 	if s.handleWindowFrame(msg.From, raw) {
 		return true
 	}
-	payload, valid := bridgePayload(raw)
+	payload, valid := bridgePayload(raw, s.dataMagic())
 	if !valid {
 		return true
 	}
+	sf, deliverable := s.readSeqFrame(msg.From, payload)
+	if !deliverable {
+		return true
+	}
 	if s.onPeerData != nil && msg.From != "" {
-		return s.deliverPeerBridgePayload(msg.From, payload)
+		return s.deliverPeerBridgePayload(msg.From, payload, sf)
 	}
 	data, accepted := s.acceptEpochFrame(payload)
 	if !accepted {
+		return true
+	}
+	if s.sequenced && !s.admitSeq(msg.From, sf) {
 		return true
 	}
 	if !s.requireTargetedPeer || s.peerEpoch.Load() != 0 {
@@ -614,23 +623,24 @@ func (s *Session) deliverBridgeMessageGen(gen uint64, msg j.BridgeMessage, ok bo
 	return true
 }
 
-// bridgePayload returns a decoded payload that carries the data magic.
+// bridgePayload returns a decoded payload that carries the session's data
+// magic (OLR1, or OLR2 for a sequenced session).
 //
 // ai-generated: it takes the payload deliverBridgeMessageGen decoded once
 // for the relay window's frames, not the message (olcrtc#15).
-func bridgePayload(payload []byte) ([]byte, bool) {
+func bridgePayload(payload []byte, magic [4]byte) ([]byte, bool) {
 	if payload == nil {
 		return nil, false
 	}
-	if len(payload) < len(bridgeMagic) || !bytes.Equal(payload[:len(bridgeMagic)], bridgeMagic[:]) {
+	if len(payload) < len(magic) || !bytes.Equal(payload[:len(magic)], magic[:]) {
 		return nil, false
 	}
 	return payload, true
 }
 
-func (s *Session) deliverPeerBridgePayload(from string, payload []byte) bool {
+func (s *Session) deliverPeerBridgePayload(from string, payload []byte, sf seqFrame) bool {
 	data, ok := s.acceptPeerEpochFrame(from, payload)
-	if !ok || len(data) == 0 {
+	if !ok || (s.sequenced && !s.admitSeq(from, sf)) || len(data) == 0 {
 		return true
 	}
 	s.onPeerData(from, data)

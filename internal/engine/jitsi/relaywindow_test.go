@@ -48,6 +48,9 @@ type relayModel struct {
 	// dropWindow, when it returns true, loses a window frame on its way:
 	// an old peer that never echoes, or an echo lost in transit.
 	dropWindow func(from string, frame []byte) bool
+	// dropData, when it returns true, loses a data frame on its way: a
+	// message the bridge dropped.
+	dropData func(from string, frame []byte) bool
 }
 
 type relayEnd struct {
@@ -80,12 +83,17 @@ func newRelayModel(t *testing.T) *relayModel {
 
 // join opens a session on the relay under endpoint id with the given epoch.
 // A session with onPeer set runs in peer mode, as a server does; timing, when
-// given, shortens its window's timers.
+// given, shortens its window's timers. mode is the session's frame mode:
+// "" for plain jitsi, frameSequenced for Talk's.
 func (m *relayModel) join(
-	id string, epoch uint32, onData func([]byte), onPeer func(string, []byte), timing ...relaywin.Timing,
+	id string, epoch uint32, onData func([]byte), onPeer func(string, []byte), mode string, timing ...relaywin.Timing,
 ) *Session {
 	m.t.Helper()
-	cfg := engine.Config{URL: testHost, Extra: map[string]string{credentialKeyRoom: testRoom}, OnPeerData: onPeer}
+	cfg := engine.Config{
+		URL:        testHost,
+		Extra:      map[string]string{credentialKeyRoom: testRoom, credentialKeyFrame: mode},
+		OnPeerData: onPeer,
+	}
 	if onPeer == nil {
 		cfg.OnData = onData
 	}
@@ -117,6 +125,9 @@ func (m *relayModel) join(
 
 func (m *relayModel) send(from, to string, frame []byte) error {
 	if m.dropWindow != nil && isWindowFrame(frame) && m.dropWindow(from, frame) {
+		return nil
+	}
+	if m.dropData != nil && isDataFrame(frame) && m.dropData(from, frame) {
 		return nil
 	}
 	msg, err := json.Marshal(endpointMessage{
@@ -212,6 +223,11 @@ func isWindowFrame(frame []byte) bool {
 	return len(frame) >= len(bridgeWindowMagic) && bytes.Equal(frame[:len(bridgeWindowMagic)], bridgeWindowMagic[:])
 }
 
+func isDataFrame(frame []byte) bool {
+	return len(frame) >= len(bridgeMagic) &&
+		(bytes.Equal(frame[:len(bridgeMagic)], bridgeMagic[:]) || bytes.Equal(frame[:len(bridgeSeqMagic)], bridgeSeqMagic[:]))
+}
+
 // seqLog records the sequence numbers a receiver was handed, in order.
 type seqLog struct {
 	mu  sync.Mutex
@@ -284,7 +300,7 @@ func waitUntil(t *testing.T, within time.Duration, what string, cond func() bool
 func TestAStalledReceiverLosesNothingAtTheRelay(t *testing.T) {
 	m := newRelayModel(t)
 	var got seqLog
-	a, _ := joinPair(t, m, &got)
+	a, _ := joinPair(t, m, &got, "")
 
 	m.stall("endpoint-b", true)
 	sent := make(chan struct{})
@@ -319,10 +335,10 @@ func TestAStalledReceiverLosesNothingAtTheRelay(t *testing.T) {
 // client has confirmed its server. b's epoch announce reaches a first and
 // latches b's endpoint, as a server's reply does, and then one frame passes
 // over the open leg, the handshake a tunnel does before any load.
-func openPair(t *testing.T, m *relayModel, got *seqLog, timing ...relaywin.Timing) (*Session, *Session) {
+func openPair(t *testing.T, m *relayModel, got *seqLog, mode string, timing ...relaywin.Timing) (*Session, *Session) {
 	t.Helper()
-	b := m.join("endpoint-b", 0xB0B0B0B0, got.onData, nil)
-	a := m.join("endpoint-a", 0xA0A0A0A0, func([]byte) {}, nil, timing...)
+	b := m.join("endpoint-b", 0xB0B0B0B0, got.onData, nil, mode)
+	a := m.join("endpoint-a", 0xA0A0A0A0, func([]byte) {}, nil, mode, timing...)
 	a.peerEpoch.Store(b.localEpoch.Load())
 	b.peerEpoch.Store(a.localEpoch.Load())
 	if err := b.Send(nil); err != nil {
@@ -341,9 +357,9 @@ func openPair(t *testing.T, m *relayModel, got *seqLog, timing ...relaywin.Timin
 // first frame arriving is not enough: the echo that turns the window on is
 // still on its way then, and a test that stalls the receiver or loses its
 // echoes before it lands has a sender no window holds.
-func joinPair(t *testing.T, m *relayModel, got *seqLog, timing ...relaywin.Timing) (*Session, *Session) {
+func joinPair(t *testing.T, m *relayModel, got *seqLog, mode string, timing ...relaywin.Timing) (*Session, *Session) {
 	t.Helper()
-	a, b := openPair(t, m, got, timing...)
+	a, b := openPair(t, m, got, mode, timing...)
 	waitUntil(t, 2*time.Second, "the sender's window never turned on", func() bool { return relayActive(a, "") })
 	return a, b
 }
@@ -383,7 +399,7 @@ func TestAPeerThatNeverEchoesIsSentToAsBefore(t *testing.T) {
 	m := newRelayModel(t)
 	m.dropWindow = func(string, []byte) bool { return true }
 	var got seqLog
-	a, _ := openPair(t, m, &got)
+	a, _ := openPair(t, m, &got, "")
 	m.stall("endpoint-b", true)
 	sent := make(chan struct{})
 	go func() {
@@ -400,7 +416,7 @@ func TestALostEchoIsRepairedByAProbe(t *testing.T) {
 	var lose atomic.Bool
 	m.dropWindow = func(from string, _ []byte) bool { return lose.Load() && from == "endpoint-b" }
 	var got seqLog
-	a, _ := joinPair(t, m, &got, fixedTiming(20*time.Millisecond, time.Minute, 0))
+	a, _ := joinPair(t, m, &got, "", fixedTiming(20*time.Millisecond, time.Minute, 0))
 
 	lose.Store(true)
 	sent := make(chan struct{})
@@ -426,7 +442,7 @@ func TestALostEchoIsRepairedByAProbe(t *testing.T) {
 func TestAPeerThatStopsEchoingIsLetGo(t *testing.T) {
 	m := newRelayModel(t)
 	var got seqLog
-	a, _ := joinPair(t, m, &got, fixedTiming(20*time.Millisecond, 100*time.Millisecond, 0))
+	a, _ := joinPair(t, m, &got, "", fixedTiming(20*time.Millisecond, 100*time.Millisecond, 0))
 	m.stall("endpoint-b", true)
 	sent := make(chan struct{})
 	go func() {
@@ -445,8 +461,8 @@ func TestBothLegsStallAtOnce(t *testing.T) {
 	m := newRelayModel(t)
 	var gotA, gotB seqLog
 	timing := fixedTiming(10*time.Millisecond, 0, 0)
-	a := m.join("endpoint-a", 0xA0A0A0A0, gotA.onData, nil, timing)
-	b := m.join("endpoint-b", 0xB0B0B0B0, gotB.onData, nil, timing)
+	a := m.join("endpoint-a", 0xA0A0A0A0, gotA.onData, nil, "", timing)
+	b := m.join("endpoint-b", 0xB0B0B0B0, gotB.onData, nil, "", timing)
 	a.peerEpoch.Store(b.localEpoch.Load())
 	b.peerEpoch.Store(a.localEpoch.Load())
 	warm := uint64(0)
@@ -497,7 +513,7 @@ func TestBothLegsStallAtOnce(t *testing.T) {
 func TestAStalledPeerDoesNotHoldAnother(t *testing.T) {
 	m := newRelayModel(t)
 	var got1, got2 seqLog
-	srv, _, _ := joinServerTwoClients(t, m, &got1, &got2)
+	srv, _, _ := joinServerTwoClients(t, m, &got1, &got2, "")
 	to := func(peer string) func([]byte) error {
 		return func(frame []byte) error { return srv.SendTo(peer, frame) }
 	}
@@ -533,12 +549,12 @@ func TestAStalledPeerDoesNotHoldAnother(t *testing.T) {
 // joinServerTwoClients opens a server in peer mode and two clients that
 // have said hello to it, so the server knows both clients' epochs.
 func joinServerTwoClients(
-	t *testing.T, m *relayModel, got1, got2 *seqLog, timing ...relaywin.Timing,
+	t *testing.T, m *relayModel, got1, got2 *seqLog, mode string, timing ...relaywin.Timing,
 ) (*Session, *Session, *Session) {
 	t.Helper()
-	srv := m.join("endpoint-srv", 0xA0A0A0A0, nil, func(string, []byte) {}, timing...)
-	b1 := m.join("endpoint-b1", 0xB1B1B1B1, got1.onData, nil)
-	b2 := m.join("endpoint-b2", 0xB2B2B2B2, got2.onData, nil)
+	srv := m.join("endpoint-srv", 0xA0A0A0A0, nil, func(string, []byte) {}, mode, timing...)
+	b1 := m.join("endpoint-b1", 0xB1B1B1B1, got1.onData, nil, mode)
+	b2 := m.join("endpoint-b2", 0xB2B2B2B2, got2.onData, nil, mode)
 	for _, b := range []*Session{b1, b2} {
 		b.peerEpoch.Store(srv.localEpoch.Load())
 		if err := b.Send([]byte("hello")); err != nil {
@@ -697,7 +713,7 @@ func TestALateEchoDoesNotHoldTheServerForAnother(t *testing.T) {
 		return from == "endpoint-b1" && lose.Load()
 	}
 	var got1, got2 seqLog
-	srv, _, _ := joinServerTwoClients(t, m, &got1, &got2, fixedTiming(20*time.Millisecond, 3*time.Second, 0))
+	srv, _, _ := joinServerTwoClients(t, m, &got1, &got2, "", fixedTiming(20*time.Millisecond, 3*time.Second, 0))
 	to := func(peer string) func([]byte) error {
 		return func(frame []byte) error { return srv.SendTo(peer, frame) }
 	}
@@ -745,7 +761,7 @@ func TestAServerProbesAClientWhoseEchoesWereLost(t *testing.T) {
 	var lose atomic.Bool
 	m.dropWindow = func(from string, _ []byte) bool { return lose.Load() && from == "endpoint-b1" }
 	var got1, got2 seqLog
-	srv, _, _ := joinServerTwoClients(t, m, &got1, &got2, fixedTiming(20*time.Millisecond, time.Minute, 0))
+	srv, _, _ := joinServerTwoClients(t, m, &got1, &got2, "", fixedTiming(20*time.Millisecond, time.Minute, 0))
 	to := func(frame []byte) error { return srv.SendTo("endpoint-b1", frame) }
 	sendFrames(t, to, 0, 1)
 	waitUntil(t, 2*time.Second, "the first frame never arrived", func() bool { return got1.count() == 1 })
@@ -937,7 +953,7 @@ func TestAnEchoStartsTheDeadClockOver(t *testing.T) {
 func TestAnEchoWakesAHeldSender(t *testing.T) {
 	m := newRelayModel(t)
 	var got seqLog
-	a, _ := joinPair(t, m, &got, fixedTiming(0, 0, time.Hour))
+	a, _ := joinPair(t, m, &got, "", fixedTiming(0, 0, time.Hour))
 	m.stall("endpoint-b", true)
 	sent := make(chan struct{})
 	go func() {
@@ -956,7 +972,7 @@ func TestAnEchoWakesAHeldSender(t *testing.T) {
 func TestAReconnectReleasesAHeldSender(t *testing.T) {
 	m := newRelayModel(t)
 	var got seqLog
-	a, _ := joinPair(t, m, &got, fixedTiming(0, 0, time.Hour))
+	a, _ := joinPair(t, m, &got, "", fixedTiming(0, 0, time.Hour))
 	m.stall("endpoint-b", true)
 	sent := make(chan struct{})
 	go func() {
@@ -1086,10 +1102,16 @@ func servePulls(server *smux.Session) {
 // Without the window every pull lost frames at the relay and ended short or
 // corrupt; with it all six arrive whole.
 func TestSixPullsThroughAStallingRelayArriveWhole(t *testing.T) {
+	sixPulls(t, "")
+}
+
+// sixPulls is that test for a session in the given frame mode.
+func sixPulls(t *testing.T, mode string) {
+	t.Helper()
 	m := newRelayModel(t)
 	cliConn, srvConn := newSessionConn(), newSessionConn()
-	cli := m.join("endpoint-cli", 0xC0C0C0C0, cliConn.push, nil)
-	srv := m.join("endpoint-srv", 0x50505050, srvConn.push, nil)
+	cli := m.join("endpoint-cli", 0xC0C0C0C0, cliConn.push, nil, mode)
+	srv := m.join("endpoint-srv", 0x50505050, srvConn.push, nil, mode)
 	cli.peerEpoch.Store(srv.localEpoch.Load())
 	srv.peerEpoch.Store(cli.localEpoch.Load())
 	cliConn.send, srvConn.send = cli.Send, srv.Send
@@ -1140,5 +1162,8 @@ func TestSixPullsThroughAStallingRelayArriveWhole(t *testing.T) {
 		if err := <-errs; err != nil {
 			t.Errorf("%v (the relay dropped %d frames)", err, m.dropped.Load())
 		}
+	}
+	if reconnectQueued(cli) || reconnectQueued(srv) {
+		t.Error("a session asked for a reconnect")
 	}
 }

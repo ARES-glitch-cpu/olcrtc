@@ -32,7 +32,12 @@ const (
 	credentialKeyRoom = "room"
 	// credentialKeySignal carries a signalling URL (see Session.signalURL).
 	credentialKeySignal = "signal"
-	maxReconnects       = 5
+	// credentialKeyFrame names the bridge frame format of the credentials:
+	// absent is plain jitsi's OLR1, frameSequenced is Talk's OLR2.
+	credentialKeyFrame = "frame"
+	// frameSequenced is the frame mode of a Kontur Talk session.
+	frameSequenced = "seq1"
+	maxReconnects  = 5
 	// defaultSendQueueSize bounds what waits for the bridge, per destination.
 	// At the ~5 Mbit/s a JVB relay carries, 32 frames of 16 KB is under a
 	// second of queue. Control pings and pongs share this path with bulk
@@ -60,6 +65,9 @@ var (
 	// ErrSignalURL is returned when the signalling URL of the credentials is
 	// not a plain wss:// URL the synthesised config.js can carry in quotes.
 	ErrSignalURL = errors.New("jitsi signalling URL refused")
+	// ErrUnknownFrameMode is returned when the credentials name a frame mode
+	// this engine does not speak.
+	ErrUnknownFrameMode = errors.New("jitsi frame mode refused")
 	// errNoPeer reports that a full reconnect joined the room without a peer.
 	errNoPeer = errors.New("no peer in room")
 )
@@ -87,6 +95,15 @@ type Session struct {
 	// one (Kontur Talk); non-empty marks a signal session, and the config.js
 	// guard answers with it.
 	signalURL string
+	// sequenced is the session's frame mode, fixed by New from the first
+	// credentials: a refresh replaces host, room and signalling URL, never
+	// this. seqOut holds the numbering lane toward each destination, seqIn
+	// the stream of each sending endpoint (seqframe.go), both under seqMu.
+	sequenced bool
+	seqMu     sync.Mutex
+	seqOut    map[string]*seqLane
+	seqIn     map[string]*seqStream
+	seqTick   uint64
 	// refresh issues fresh credentials before every rejoin; nil keeps the
 	// session's own.
 	refresh func(context.Context) (engine.Credentials, error)
@@ -197,6 +214,13 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 	if err := checkSignalURL(signalURL); err != nil {
 		return nil, err
 	}
+	var frameMode string
+	if cfg.Extra != nil {
+		frameMode = strings.TrimSpace(cfg.Extra[credentialKeyFrame])
+	}
+	if frameMode != "" && frameMode != frameSequenced {
+		return nil, ErrUnknownFrameMode
+	}
 	name := sanitiseNick(cfg.Name)
 	if name == "" {
 		name = defaultNick
@@ -208,6 +232,9 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 		host:                host,
 		room:                room,
 		signalURL:           signalURL,
+		sequenced:           frameMode == frameSequenced,
+		seqOut:              make(map[string]*seqLane),
+		seqIn:               make(map[string]*seqStream),
 		refresh:             cfg.Refresh,
 		name:                name,
 		resolver:            cfg.Resolver,

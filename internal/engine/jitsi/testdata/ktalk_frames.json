@@ -1,0 +1,236 @@
+{
+  "schema": 1,
+  "layout": "magic OLR2 | sender_epoch u32be | receiver_epoch u32be | kind u8 (0 data, 1 reset) | seq u32be | body",
+  "frames": [
+    {
+      "name": "data_first",
+      "hex": "4f4c52320c0c0c0c5e5e5e5e000000000168656c6c6f",
+      "valid": true,
+      "kind": 0,
+      "sender_epoch": 202116108,
+      "receiver_epoch": 1583242846,
+      "seq": 1,
+      "body_hex": "68656c6c6f"
+    },
+    {
+      "name": "data_next",
+      "hex": "4f4c52320c0c0c0c5e5e5e5e000000000268656c6c6f",
+      "valid": true,
+      "kind": 0,
+      "sender_epoch": 202116108,
+      "receiver_epoch": 1583242846,
+      "seq": 2,
+      "body_hex": "68656c6c6f"
+    },
+    {
+      "name": "data_last_before_wrap",
+      "hex": "4f4c52320c0c0c0c5e5e5e5e00ffffffff68656c6c6f",
+      "valid": true,
+      "kind": 0,
+      "sender_epoch": 202116108,
+      "receiver_epoch": 1583242846,
+      "seq": 4294967295,
+      "body_hex": "68656c6c6f"
+    },
+    {
+      "name": "keepalive",
+      "hex": "4f4c52320c0c0c0c000000000000000000",
+      "valid": true,
+      "kind": 0,
+      "sender_epoch": 202116108,
+      "receiver_epoch": 0,
+      "seq": 0,
+      "body_hex": ""
+    },
+    {
+      "name": "reset",
+      "hex": "4f4c52325e5e5e5e0c0c0c0c0100000007",
+      "valid": true,
+      "kind": 1,
+      "sender_epoch": 1583242846,
+      "receiver_epoch": 202116108,
+      "seq": 7,
+      "body_hex": ""
+    },
+    {
+      "name": "short_header",
+      "hex": "4f4c52320c0c0c0c5e5e5e5e00000000",
+      "valid": false,
+      "kind": 0,
+      "sender_epoch": 0,
+      "receiver_epoch": 0,
+      "seq": 0,
+      "body_hex": ""
+    },
+    {
+      "name": "plain_olr1",
+      "hex": "4f4c52310c0c0c0c5e5e5e5e68656c6c6f",
+      "valid": false,
+      "kind": 0,
+      "sender_epoch": 0,
+      "receiver_epoch": 0,
+      "seq": 0,
+      "body_hex": ""
+    },
+    {
+      "name": "unknown_kind_2",
+      "hex": "4f4c52320c0c0c0c5e5e5e5e020000000168656c6c6f",
+      "valid": false,
+      "kind": 0,
+      "sender_epoch": 0,
+      "receiver_epoch": 0,
+      "seq": 0,
+      "body_hex": ""
+    },
+    {
+      "name": "reset_with_body",
+      "hex": "4f4c52325e5e5e5e0c0c0c0c010000000700",
+      "valid": false,
+      "kind": 0,
+      "sender_epoch": 0,
+      "receiver_epoch": 0,
+      "seq": 0,
+      "body_hex": ""
+    }
+  ],
+  "streams": [
+    {
+      "name": "in_order",
+      "role": "client",
+      "local_epoch": 202116108,
+      "peer_epoch": 1583242846,
+      "frames": [
+        "4f4c52325e5e5e5e0c0c0c0c000000000101",
+        "4f4c52325e5e5e5e0c0c0c0c000000000202",
+        "4f4c52325e5e5e5e0c0c0c0c000000000303"
+      ],
+      "delivered": [
+        "01",
+        "02",
+        "03"
+      ],
+      "outcome": "none"
+    },
+    {
+      "name": "client_gap",
+      "role": "client",
+      "local_epoch": 202116108,
+      "peer_epoch": 1583242846,
+      "frames": [
+        "4f4c52325e5e5e5e0c0c0c0c000000000101",
+        "4f4c52325e5e5e5e0c0c0c0c000000000202",
+        "4f4c52325e5e5e5e0c0c0c0c000000000404"
+      ],
+      "delivered": [
+        "01",
+        "02"
+      ],
+      "outcome": "reconnect"
+    },
+    {
+      "name": "server_gap",
+      "role": "server",
+      "local_epoch": 1583242846,
+      "peer_epoch": 202116108,
+      "frames": [
+        "4f4c52320c0c0c0c5e5e5e5e000000000101",
+        "4f4c52320c0c0c0c5e5e5e5e000000000303"
+      ],
+      "delivered": [
+        "01"
+      ],
+      "outcome": "reset_sent",
+      "reset_hex": "4f4c52325e5e5e5e0c0c0c0c0100000001"
+    },
+    {
+      "name": "first_to_my_epoch_not_one",
+      "role": "client",
+      "local_epoch": 202116108,
+      "peer_epoch": 1583242846,
+      "frames": [
+        "4f4c52325e5e5e5e0c0c0c0c000000000202"
+      ],
+      "delivered": [],
+      "outcome": "reconnect"
+    },
+    {
+      "name": "untargeted_starts_anywhere",
+      "role": "server",
+      "local_epoch": 1583242846,
+      "peer_epoch": 202116108,
+      "frames": [
+        "4f4c52320c0c0c0c00000000000000000505",
+        "4f4c52320c0c0c0c00000000000000000606"
+      ],
+      "delivered": [
+        "05",
+        "06"
+      ],
+      "outcome": "none"
+    },
+    {
+      "name": "wrap",
+      "role": "server",
+      "local_epoch": 1583242846,
+      "peer_epoch": 202116108,
+      "frames": [
+        "4f4c52320c0c0c0c0000000000fffffffefe",
+        "4f4c52320c0c0c0c0000000000ffffffffff",
+        "4f4c52320c0c0c0c00000000000000000101"
+      ],
+      "delivered": [
+        "fe",
+        "ff",
+        "01"
+      ],
+      "outcome": "none"
+    },
+    {
+      "name": "keepalive_between",
+      "role": "server",
+      "local_epoch": 1583242846,
+      "peer_epoch": 202116108,
+      "frames": [
+        "4f4c52320c0c0c0c5e5e5e5e000000000101",
+        "4f4c52320c0c0c0c000000000000000000",
+        "4f4c52320c0c0c0c5e5e5e5e000000000202"
+      ],
+      "delivered": [
+        "01",
+        "02"
+      ],
+      "outcome": "none"
+    },
+    {
+      "name": "new_sender_epoch_restarts",
+      "role": "server",
+      "local_epoch": 1583242846,
+      "peer_epoch": 202116108,
+      "frames": [
+        "4f4c52320c0c0c0c5e5e5e5e000000000101",
+        "4f4c52320c0c0c0c5e5e5e5e000000000202",
+        "4f4c52320d0d0d0d5e5e5e5e000000000103"
+      ],
+      "delivered": [
+        "01",
+        "02",
+        "03"
+      ],
+      "outcome": "none"
+    },
+    {
+      "name": "duplicate",
+      "role": "client",
+      "local_epoch": 202116108,
+      "peer_epoch": 1583242846,
+      "frames": [
+        "4f4c52325e5e5e5e0c0c0c0c000000000101",
+        "4f4c52325e5e5e5e0c0c0c0c000000000101"
+      ],
+      "delivered": [
+        "01"
+      ],
+      "outcome": "reconnect"
+    }
+  ]
+}

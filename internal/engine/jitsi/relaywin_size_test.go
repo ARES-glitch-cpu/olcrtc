@@ -38,7 +38,7 @@ func TestTheJitsiWindowIsSizedPerLeg(t *testing.T) {
 func TestASlowLegNeverHasMoreThanTheCapInFlight(t *testing.T) {
 	m := newRelayModel(t)
 	var got seqLog
-	a, _ := joinPair(t, m, &got)
+	a, _ := joinPair(t, m, &got, "")
 	m.slow("endpoint-b", 200_000)
 	sent := make(chan struct{})
 	go func() {
@@ -69,7 +69,7 @@ func TestASlowLegNeverHasMoreThanTheCapInFlight(t *testing.T) {
 func TestASlowLegShrinksTheWindow(t *testing.T) {
 	m := newRelayModel(t)
 	var got seqLog
-	a, _ := joinPair(t, m, &got)
+	a, _ := joinPair(t, m, &got, "")
 	m.slow("endpoint-b", 30_000)
 	// The load outlives the test: the session closing ends it, and an error
 	// from that is not a failure.
@@ -113,7 +113,7 @@ func TestTheFixedWindowHookRestoresTheOldWindow(t *testing.T) {
 func TestASlowClientNeverHasMoreThanTheCapInFlightFromAServer(t *testing.T) {
 	m := newRelayModel(t)
 	var got1, got2 seqLog
-	srv, _, _ := joinServerTwoClients(t, m, &got1, &got2)
+	srv, _, _ := joinServerTwoClients(t, m, &got1, &got2, "")
 	to := func(peer string) func([]byte) error {
 		return func(frame []byte) error { return srv.SendTo(peer, frame) }
 	}
