@@ -352,15 +352,20 @@ jobs:
             mask "$e"
             mask "$(sed -E 's|^[A-Za-z]+://||; s|[?#].*||; s|/+$||; s|.*/||' <<<"$e")"
           done < <(entries "$GATE_DION_ROOMS")
-          # A Kontur Talk entry is https://<space>.ktalk.ru/<room>: the entry,
-          # its host, the host's first label (the space) and the room, the
-          # last path segment, each on its own too.
+          # A Kontur Talk entry is https://<space>.ktalk.ru/<room>: the entry as
+          # given, and its host, the host's first label (the space) and its
+          # room (the last path segment), each as given and lower-cased: a
+          # capital in a pasted link must not leave the lower-case form
+          # unmasked. A value under 3 characters is never masked alone, it
+          # would blot ordinary text.
           while IFS= read -r e; do
             mask "$e"
             host="$(sed -E 's|^[A-Za-z]+://||; s|[/?#].*||' <<<"$e")"
-            mask "$host"
-            mask "${host%%.*}"
-            mask "$(sed -E 's|^[A-Za-z]+://||; s|[?#].*||; s|/+$||; s|.*/||' <<<"$e")"
+            room="$(sed -E 's|^[A-Za-z]+://||; s|[?#].*||; s|/+$||; s|.*/||' <<<"$e")"
+            label="${host%%.*}"
+            for v in "$host" "${host,,}" "$label" "${label,,}" "$room" "${room,,}"; do
+              if [ "${#v}" -ge 3 ]; then mask "$v"; fi
+            done
           done < <(entries "$GATE_KTALK_ROOMS")
           # A Jitsi host as given, and bare, as room URLs and errors carry it.
           while IFS= read -r e; do

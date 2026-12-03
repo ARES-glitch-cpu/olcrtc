@@ -3,12 +3,17 @@ package gate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/openlibrecommunity/olcrtc/internal/engine/jitsi"
 	"github.com/openlibrecommunity/olcrtc/internal/testhooks"
@@ -215,11 +220,11 @@ func TestFrameGapsCountsOnlyWhatFollowsTheMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = f.Close()
-	if got := frameGaps("", server, at); got != 2 {
+	if got, err := frameGaps("", server, at); err != nil || got != 2 {
 		t.Fatalf("frame gaps = %d, want the 2 after the mark", got)
 	}
 	client := writeLog(t, gap, gap)
-	if got := frameGaps(client, server, at); got != 4 {
+	if got, err := frameGaps(client, server, at); err != nil || got != 4 {
 		t.Fatalf("frame gaps = %d, want the relay client's 2 and the server's 2", got)
 	}
 }
@@ -298,7 +303,6 @@ func TestCIRequiresAndMasksTheKTalkPool(t *testing.T) {
 	for _, want := range []string{
 		"require GATE_KTALK_ROOMS ",
 		`done < <(entries "$GATE_KTALK_ROOMS")`,
-		`mask "${host%%.*}"`,
 		"s|^[A-Za-z]+://||; s|[/?#].*||",
 		"GATE_KTALK_ROOMS: ${{ secrets.GATE_KTALK_ROOMS }}",
 	} {
@@ -311,5 +315,148 @@ func TestCIRequiresAndMasksTheKTalkPool(t *testing.T) {
 	}
 	if strings.Index(ci, `done < <(entries "$GATE_KTALK_ROOMS")`) > strings.Index(ci, "name: Run the gate, cli flavour (default build)") {
 		t.Error("the ktalk entries are masked after a step that could echo them")
+	}
+}
+
+// S8 moves about 65 MiB over a TCP relay leg: it is a bulk cell, with the
+// longer deadline S2 and S3 have. One place says which cells are bulk.
+func TestS8IsABulkCellWithTheLongerDeadline(t *testing.T) {
+	for id, want := range map[string]time.Duration{
+		"S0": cellDeadline, "S1": cellDeadline, "S4": cellDeadline, "S7": cellDeadline,
+		"S2": 2 * cellDeadline, "S3": 2 * cellDeadline, "S8": 2 * cellDeadline,
+	} {
+		if got := deadlineFor(id); got != want {
+			t.Errorf("deadline of %s = %s, want %s", id, got, want)
+		}
+	}
+}
+
+// relayEnv is a cell's env for S8 with a relay client that is a fake SOCKS
+// relay in front of the loopback origin and a log of the given text.
+func relayEnv(t *testing.T, clientLog, serverLog string) *Env {
+	t.Helper()
+	env, _ := directEnv(t)
+	socks := startFakeSocks(t, nil)
+	if clientLog != "" {
+		clientLog = writeLog(t, clientLog)
+	} else {
+		clientLog = filepath.Join(t.TempDir(), "missing-client.log")
+	}
+	if serverLog != "" {
+		serverLog = writeLog(t, serverLog)
+	} else {
+		serverLog = filepath.Join(t.TempDir(), "missing-server.log")
+	}
+	env.Endpoint = Endpoint{ServerLog: serverLog}
+	env.RelayClient = func(context.Context, Endpoint) (*Tunnel, string, error) {
+		return &Tunnel{SocksAddr: socks.addr(), Stop: func() {}}, clientLog, nil
+	}
+	return env
+}
+
+func relayLogText() string {
+	return "x jitsi: " + jitsi.RelayPairLog + "\n" + testhooks.ICERelayLine
+}
+
+// A log that cannot be read is not "no gaps": the metric is left out, the
+// verdict fails it as not measured and the cell says which log it was.
+func TestAnUnreadableLogIsNotNoFrameGaps(t *testing.T) {
+	for _, tc := range []struct {
+		name, client, server, logged string
+	}{
+		{"the server's log", relayLogText(), "", "server log"},
+		{"the relay client's log", "", "noise", "relay client log"},
+	} {
+		env := relayEnv(t, tc.client, tc.server)
+		var said []string
+		env.Logf = func(format string, args ...any) { said = append(said, fmt.Sprintf(format, args...)) }
+		m, err := runS8(context.Background(), env)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if _, ok := m[MetricFrameGaps]; ok {
+			t.Errorf("%s unreadable: frame_gaps = %v, want it left out", tc.name, m[MetricFrameGaps])
+		}
+		if f := Evaluate("S8", m, Local); !slices.Contains(f, "frame_gaps not measured") {
+			t.Errorf("%s unreadable: failures = %v, want frame_gaps not measured", tc.name, f)
+		}
+		if !strings.Contains(strings.Join(said, "\n"), tc.logged) {
+			t.Errorf("%s unreadable: the cell says %q, want it to name the %s", tc.name, said, tc.logged)
+		}
+	}
+	m, err := runS8(context.Background(), relayEnv(t, relayLogText(), "noise"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := m[MetricFrameGaps]; !ok || v != 0 {
+		t.Errorf("both logs read: frame_gaps = %v %t, want a measured 0", v, ok)
+	}
+	if f := Evaluate("S8", m, Local); len(f) != 0 {
+		t.Errorf("a clean relay cell fails: %v", f)
+	}
+}
+
+// The mask block of the CI's first step is run for real, with the other
+// pools unset, on made-up entries, and the values it asks the runner to mask
+// are read back.
+func TestTheKTalkMaskBlockMasksEveryFormInBothCases(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash on the PATH")
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf struct {
+		Jobs map[string]struct {
+			Steps []struct {
+				Name string `yaml:"name"`
+				Run  string `yaml:"run"`
+			} `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(raw, &wf); err != nil {
+		t.Fatal(err)
+	}
+	script := ""
+	for _, st := range wf.Jobs["gate-local"].Steps {
+		if st.Name == "Mask and require the secrets" {
+			script = st.Run
+		}
+	}
+	if script == "" {
+		t.Fatal("the mask step is not in the gate-local job")
+	}
+	mixed := "https://Acme.ktalk.ru/AbcdEfghijkl"
+	lower := "https://acme.ktalk.ru/abcdefghijkl"
+	for _, tc := range []struct {
+		name, pool string
+		want       []string
+	}{
+		{"capitals", mixed, []string{mixed, "Acme.ktalk.ru", "acme.ktalk.ru", "Acme", "acme", "AbcdEfghijkl", "abcdefghijkl"}},
+		{"lower case", lower, []string{lower, "acme.ktalk.ru", "acme", "abcdefghijkl"}},
+		{"no scheme", "acme.ktalk.ru/abcdefghijkl", []string{"acme.ktalk.ru/abcdefghijkl", "acme.ktalk.ru", "acme", "abcdefghijkl"}},
+		{"a query and a trailing slash", lower + "/?x=1", []string{lower + "/?x=1", "acme.ktalk.ru", "acme", "abcdefghijkl"}},
+		{"a room of two characters is not masked alone", "https://acme.ktalk.ru/ab", []string{"https://acme.ktalk.ru/ab", "acme.ktalk.ru", "acme"}},
+		{"blanks and a trailing comma", " ,\n ,", nil},
+		{"two entries", lower + ",\n" + mixed + ",", []string{lower, mixed, "acme.ktalk.ru", "Acme.ktalk.ru", "acme", "Acme", "abcdefghijkl", "AbcdEfghijkl"}},
+	} {
+		cmd := exec.Command(bash, "-c", script)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GATE_KTALK_ROOMS=" + tc.pool}
+		out, _ := cmd.Output() // the require lines for the unset pools exit 0; only stdout is read
+		var got []string
+		for _, line := range strings.Split(string(out), "\n") {
+			if v, ok := strings.CutPrefix(line, "::add-mask::"); ok {
+				got = append(got, v)
+			}
+		}
+		slices.Sort(got)
+		got = slices.Compact(got)
+		want := slices.Clone(tc.want)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: the block masks %q, want %q", tc.name, got, want)
+		}
 	}
 }

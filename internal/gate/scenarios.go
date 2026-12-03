@@ -378,13 +378,20 @@ func runS8(ctx context.Context, env *Env) (Metrics, error) {
 		}
 		return b, err
 	})
-	return Metrics{
+	m := Metrics{
 		MetricRelayPair:      relayPairFlag(rawLog),
 		MetricRelayPullOK:    float64(out.OK),
 		MetricRelayPullTotal: float64(out.Total),
 		MetricPushOK:         step(env, "S8 push", <-pushed),
-		MetricFrameGaps:      float64(frameGaps(rawLog, env.Endpoint.ServerLog, at)),
-	}, nil
+	}
+	// A log that cannot be read is not "no gaps": the metric is then left
+	// out and the verdict fails it as not measured.
+	if gaps, err := frameGaps(rawLog, env.Endpoint.ServerLog, at); err != nil {
+		env.Logf("S8 frame gaps: %v", err)
+	} else {
+		m[MetricFrameGaps] = float64(gaps)
+	}
+	return m, nil
 }
 
 // relayPairFlag is 1 when the relay client's log holds the line a session
@@ -393,8 +400,8 @@ func runS8(ctx context.Context, env *Env) (Metrics, error) {
 // a child that ran without it connects over any pair, and the cell exists to
 // cross the TCP relay leg.
 func relayPairFlag(logPath string) float64 {
-	pair := countLines(logPath, 0, jitsi.RelayPairLog)
-	hook := countLines(logPath, 0, testhooks.ICERelayLine)
+	pair, _ := countLines(logPath, 0, jitsi.RelayPairLog) // an unread log holds no line: 0
+	hook, _ := countLines(logPath, 0, testhooks.ICERelayLine)
 	if pair > 0 && hook > 0 {
 		return 1
 	}
@@ -402,24 +409,31 @@ func relayPairFlag(logPath string) float64 {
 }
 
 // frameGaps counts the lines that report a frame lost on the relay: all of
-// the relay client's log, and the server's from the mark the cell noted.
-func frameGaps(clientLog, serverLog string, at LogMark) int {
-	n := countLines(serverLog, at.Offset, jitsi.FrameGapLog)
-	if clientLog != "" {
-		n += countLines(clientLog, 0, jitsi.FrameGapLog)
+// the relay client's log, and the server's from the mark the cell noted. A
+// log that cannot be read is an error naming it, not a count of zero.
+func frameGaps(clientLog, serverLog string, at LogMark) (int, error) {
+	n, err := countLines(serverLog, at.Offset, jitsi.FrameGapLog)
+	if err != nil {
+		return 0, fmt.Errorf("the server log cannot be read: %w", err)
 	}
-	return n
+	if clientLog == "" {
+		return n, nil
+	}
+	c, err := countLines(clientLog, 0, jitsi.FrameGapLog)
+	if err != nil {
+		return 0, fmt.Errorf("the relay client log cannot be read: %w", err)
+	}
+	return n + c, nil
 }
 
-// countLines is how many lines of the log at path from offset on hold substr;
-// a log that cannot be read holds none.
-func countLines(path string, offset int64, substr string) int {
+// countLines is how many lines of the log at path from offset on hold substr.
+func countLines(path string, offset int64, substr string) (int, error) {
 	n, needle := 0, []byte(substr)
-	_ = eachLogLine(path, offset, func(line []byte) bool {
+	err := eachLogLine(path, offset, func(line []byte) bool {
 		if bytes.Contains(line, needle) {
 			n++
 		}
 		return true
 	})
-	return n
+	return n, err
 }
