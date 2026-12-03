@@ -181,6 +181,10 @@ type Session struct {
 	localEpoch      atomic.Uint32
 	peerEpoch       atomic.Uint32
 	peerEndpoint    atomic.Pointer[string]
+	// occupants stands in for the live session's endpoint list in tests;
+	// presenceEvery is the presence poll's period (zero: presencePoll).
+	occupants     func() []string
+	presenceEvery time.Duration
 	// peerEndpointSeen is when a frame last arrived from the latched
 	// endpoint, in unix nanoseconds; see broadcastTarget.
 	peerEndpointSeen atomic.Int64
@@ -338,6 +342,7 @@ func (s *Session) Connect(ctx context.Context) error {
 	s.goLaunch(s.waitForJingle)
 	s.goLaunch(s.bridgeKeepalive)
 	s.goLaunch(s.xmppKeepalive)
+	s.goLaunch(s.watchPeerPresence)
 	return nil
 }
 
