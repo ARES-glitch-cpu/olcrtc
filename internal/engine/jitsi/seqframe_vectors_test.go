@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// outcomeNone is a vector case in which no frame is refused and no stream is reset.
+const outcomeNone = "none"
+
 // ai-generated: the whole file (Kontur Talk engine, Task 6, fix round 1).
 //
 // The vectors are the wire's only contract for a second implementation (the
@@ -197,7 +200,7 @@ func ktalkVectors() vectors {
 		Streams: []vectorStream{
 			{Name: "in_order", Role: "client", Endpoint: "srv00001", LocalEpoch: c, PeerEpoch: s,
 				Frames:    []string{dataTo(s, c, 1, 1), dataTo(s, c, 2, 2), dataTo(s, c, 3, 3)},
-				Delivered: []string{b(1), b(2), b(3)}, Outcome: "none"},
+				Delivered: []string{b(1), b(2), b(3)}, Outcome: outcomeNone},
 			{Name: "client_gap", Role: "client", Endpoint: "srv00001", LocalEpoch: c, PeerEpoch: s,
 				Frames:    []string{dataTo(s, c, 1, 1), dataTo(s, c, 2, 2), dataTo(s, c, 4, 4)},
 				Delivered: []string{b(1), b(2)}, Outcome: "reconnect"},
@@ -208,12 +211,12 @@ func ktalkVectors() vectors {
 				// The middle frame is for the client's epoch before a reconnect: the epoch rules drop it, so
 				// it touches no stream. Admitted first, its number would be a gap.
 				Frames:    []string{dataTo(s, c, 1, 1), dataTo(s, d, 2, 9), dataTo(s, c, 2, 2)},
-				Delivered: []string{b(1), b(2)}, Outcome: "none"},
+				Delivered: []string{b(1), b(2)}, Outcome: outcomeNone},
 			{Name: "client_stale_frame_numbered_one_is_no_new_stream", Role: "client", Endpoint: "srv00001", LocalEpoch: c, PeerEpoch: s,
 				// Admitted first, this frame would start a stream of its own at 1, and the next frame for
 				// the client would then have to begin at 1 and be a gap.
 				Frames:    []string{dataTo(s, c, 1, 1), dataTo(s, d, 1, 9), dataTo(s, c, 2, 2)},
-				Delivered: []string{b(1), b(2)}, Outcome: "none"},
+				Delivered: []string{b(1), b(2)}, Outcome: outcomeNone},
 			{Name: "duplicate", Role: "client", Endpoint: "srv00001", LocalEpoch: c, PeerEpoch: s,
 				Frames:    []string{dataTo(s, c, 1, 1), dataTo(s, c, 1, 1)},
 				Delivered: []string{b(1)}, Outcome: "reconnect"},
@@ -224,12 +227,12 @@ func ktalkVectors() vectors {
 			{Name: "reset_with_seq_zero_starts_over", Role: "client", Endpoint: "srv00001", LocalEpoch: c, PeerEpoch: s,
 				Frames: []string{resetHex(s, c, 0)}, Delivered: []string{}, Outcome: "reconnect"},
 			{Name: "reset_from_another_epoch_is_ignored", Role: "client", Endpoint: "srv00001", LocalEpoch: c, PeerEpoch: s,
-				Frames: []string{resetHex(d, c, 7)}, Delivered: []string{}, Outcome: "none"},
+				Frames: []string{resetHex(d, c, 7)}, Delivered: []string{}, Outcome: outcomeNone},
 			{Name: "reset_for_another_receiver_is_ignored", Role: "client", Endpoint: "srv00001", LocalEpoch: c, PeerEpoch: s,
-				Frames: []string{resetHex(s, d, 7)}, Delivered: []string{}, Outcome: "none"},
+				Frames: []string{resetHex(s, d, 7)}, Delivered: []string{}, Outcome: outcomeNone},
 			{Name: "reset_from_another_endpoint_is_ignored", Role: "client", Endpoint: "srv00002", LocalEpoch: c, PeerEpoch: s,
 				LatchedEndpoint: "srv00001",
-				Frames:          []string{resetHex(s, c, 7)}, Delivered: []string{}, Outcome: "none"},
+				Frames:          []string{resetHex(s, c, 7)}, Delivered: []string{}, Outcome: outcomeNone},
 			{Name: "server_gap", Role: "server", Endpoint: "cli00001", LocalEpoch: s,
 				Frames:    []string{dataTo(c, s, 1, 1), dataTo(c, s, 3, 3)},
 				Delivered: []string{b(1)}, Outcome: "reset_sent", Resets: []string{resetHex(s, c, 1)}},
@@ -243,17 +246,17 @@ func ktalkVectors() vectors {
 				Delivered: []string{}, Outcome: "reset_sent", Resets: []string{resetHex(s, c, 0)}},
 			{Name: "untargeted_starts_anywhere", Role: "server", Endpoint: "cli00001", LocalEpoch: s,
 				Frames:    []string{dataTo(c, 0, 5, 5), dataTo(c, 0, 6, 6)},
-				Delivered: []string{b(5), b(6)}, Outcome: "none"},
+				Delivered: []string{b(5), b(6)}, Outcome: outcomeNone},
 			{Name: "untargeted_then_targeted", Role: "server", Endpoint: "cli00001", LocalEpoch: s,
 				Frames:    []string{dataTo(c, 0, 1, 1), dataTo(c, 0, 2, 2), dataTo(c, s, 1, 3)},
-				Delivered: []string{b(1), b(2), b(3)}, Outcome: "none"},
+				Delivered: []string{b(1), b(2), b(3)}, Outcome: outcomeNone},
 			{Name: "untargeted_gap_then_targeted", Role: "server", Endpoint: "cli00001", LocalEpoch: s,
 				Frames:    []string{dataTo(c, 0, 1, 1), dataTo(c, 0, 3, 3), dataTo(c, s, 1, 4)},
 				Delivered: []string{b(1)}, Outcome: "reset_sent",
 				Resets: []string{resetHex(s, c, 1), resetHex(s, c, 1)}},
 			{Name: "wrap", Role: "server", Endpoint: "cli00001", LocalEpoch: s,
 				Frames:    []string{dataTo(c, 0, 0xFFFFFFFE, 0xFE), dataTo(c, 0, 0xFFFFFFFF, 0xFF), dataTo(c, 0, 1, 1)},
-				Delivered: []string{b(0xFE), b(0xFF), b(1)}, Outcome: "none"},
+				Delivered: []string{b(0xFE), b(0xFF), b(1)}, Outcome: outcomeNone},
 			{Name: "keepalive_between", Role: "server", Endpoint: "cli00001", LocalEpoch: s,
 				Frames: []string{
 					dataTo(c, s, 1, 1),
@@ -261,10 +264,10 @@ func ktalkVectors() vectors {
 					mustFrame(seqFrame{senderEpoch: c, receiverEpoch: s}),
 					dataTo(c, s, 2, 2),
 				},
-				Delivered: []string{b(1), b(2)}, Outcome: "none"},
+				Delivered: []string{b(1), b(2)}, Outcome: outcomeNone},
 			{Name: "new_sender_epoch_restarts", Role: "server", Endpoint: "cli00001", LocalEpoch: s,
 				Frames:    []string{dataTo(c, s, 1, 1), dataTo(c, s, 2, 2), dataTo(d, s, 1, 3)},
-				Delivered: []string{b(1), b(2), b(3)}, Outcome: "none"},
+				Delivered: []string{b(1), b(2), b(3)}, Outcome: outcomeNone},
 			{Name: "broken_stream_revived_by_a_new_sender_epoch", Role: "server", Endpoint: "cli00001", LocalEpoch: s,
 				Frames:    []string{dataTo(c, s, 1, 1), dataTo(c, s, 3, 3), dataTo(d, s, 1, 4), dataTo(d, s, 2, 5)},
 				Delivered: []string{b(1), b(4), b(5)}, Outcome: "reset_sent", Resets: []string{resetHex(s, c, 1)}},
@@ -400,7 +403,7 @@ func replayStream(t *testing.T, st vectorStream) {
 		t.Fatalf("resets sent %v, want %v", resets, st.Resets)
 	}
 	switch st.Outcome {
-	case "none":
+	case outcomeNone:
 		if reconnect || len(resets) != 0 {
 			t.Fatalf("outcome none, but reconnect=%v resets=%d", reconnect, len(resets))
 		}
