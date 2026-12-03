@@ -31,6 +31,15 @@ func TestPlainJitsiFramesAreByteForByteAsBefore(t *testing.T) {
 		t.Fatalf("keepalive frame = %s, want %s", got, want)
 	}
 
+	// The keepalive bridgeKeepalive sends is the same bytes.
+	ka, err := js.keepaliveFrame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := hex.EncodeToString(ka), "4f4c52311020304000000000"; got != want {
+		t.Fatalf("keepaliveFrame() = %s, want %s", got, want)
+	}
+
 	var mu sync.Mutex
 	var sent [][]byte
 	js.bridgeReady.Store(true)

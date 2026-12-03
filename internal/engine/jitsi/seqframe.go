@@ -38,10 +38,19 @@ import (
 //     last number used under one pair of epochs. A data frame takes its number
 //     when it goes on the bridge, never when queued; a frame dropped as stale
 //     takes none, and a send that fails has spent its number. A lane restarts
-//     at 1 when the receiver epoch written in the frame differs from the last,
-//     and all lanes are dropped when the local epoch changes (a reconnect,
-//     startLocalEpoch); a server drops a peer's lane with its queue. ResetPeer
-//     changes no epoch and so keeps lanes and streams.
+//     at 1 when either epoch of the pair (sender or receiver) written in the
+//     frame differs from the last. When the local epoch changes (a reconnect,
+//     startLocalEpoch) every lane AND every stream is dropped; a server drops
+//     a peer's lane with its queue. ResetPeer changes no epoch and so keeps
+//     lanes and streams.
+//   - Size. A frame is at most bridgeMaxMessageSize (16384) bytes, so a body is
+//     at most 16367; the stream table holds maxPeerEpochs (256) streams.
+//   - Order on receive. A frame that is no valid OLR2 frame is dropped; a reset
+//     is read next, before the epoch rules; a data frame goes through the
+//     epoch rules of OLR1 (parseEpochFrame, acceptEpochFrame), and only a frame
+//     they accept is admitted by number. A frame they drop touches no stream
+//     and is never a gap: the stale frames a client meets after its own
+//     reconnect would otherwise make a gap and a second reconnect.
 //   - Unsequenced frames. Empty data frames (the epoch announce), keepalives
 //     (which carry the known peer epoch, and go out in the legacy envelope
 //     BridgeSendRaw writes) and, in peer mode, a frame to an endpoint whose
@@ -61,16 +70,20 @@ import (
 //     a reset, and goes on.
 //   - The reset. Sender epoch is the server's, receiver epoch is the sender
 //     epoch of the frame it answers, sequence is the last number accepted from
-//     that endpoint (0 when none was). The first goes out at the gap; every
-//     later frame on the broken stream is answered with it again, at most once
-//     a second per endpoint, because the bridge may lose a reset, and one may
-//     reach a client before it knows the server's epoch and be ignored. A
-//     receiver must not rely on any one reset arriving. A gap on a frame with
-//     an empty endpoint name sends no reset.
+//     that endpoint (0 when none was). The first goes out at the gap and does
+//     not count toward the rate: the first numbered frame that arrives on the
+//     broken stream after it is answered at once, and after that a reset is
+//     repeated at most once a second per endpoint (counted from the last
+//     repeat), because the bridge may lose a reset, and one may reach a client
+//     before it knows the server's epoch and be ignored. A receiver must not
+//     rely on any one reset arriving. A gap on a frame with an empty endpoint
+//     name sends no reset.
 //   - Acting on a reset. Only a client does, only from its confirmed peer
 //     (sender epoch = peerEpoch, receiver epoch = its own) and, when an
 //     endpoint is latched for the peer, only from that endpoint, by asking for
-//     a reconnect, which merges with one already queued.
+//     a reconnect, which merges with one already queued. The endpoint is
+//     latched when the client admits a data frame (an empty one too) from its
+//     confirmed peer; until then a reset from any endpoint is taken.
 
 const (
 	// seqHeaderLen is the header of a sequenced frame.

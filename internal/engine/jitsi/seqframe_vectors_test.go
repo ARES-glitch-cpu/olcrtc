@@ -120,6 +120,11 @@ func sendStep(to *string, peer uint32, body string, frame seqFrame) senderStep {
 	return senderStep{Op: "send", To: to, PeerEpoch: ptr(peer), BodyHex: ptr(body), Frame: mustFrame(frame)}
 }
 
+// broadcastStep is a server's frame to the room: no destination epoch.
+func broadcastStep(body string, frame seqFrame) senderStep {
+	return senderStep{Op: "send", To: ptr(""), BodyHex: ptr(body), Frame: mustFrame(frame)}
+}
+
 func keepaliveStep(peer uint32, frame seqFrame) senderStep {
 	return senderStep{Op: "keepalive", PeerEpoch: ptr(peer), Frame: mustFrame(frame)}
 }
@@ -128,17 +133,19 @@ func ktalkNotes() []string {
 	return []string{
 		"Everything is big-endian. Window frames (magic OLW1) are the same in both frame modes and are not part of these vectors.",
 		"A sequenced session sends only OLR2 and drops OLR1; a plain session drops OLR2. A frame in invalid_frames is dropped without a word.",
-		"Every frame of a stream entry comes from the one sending endpoint the entry names.",
+		"Every frame of a stream entry comes from the one sending endpoint the entry names, and all the frames of an entry arrive at one instant: the entry's clock does not move.",
+		"The order on receive: a frame that is not a valid OLR2 frame is dropped; a reset is read next; a data frame then goes through the epoch rules of the plain mode (a frame from this session itself, a sender epoch of 0, or a receiver epoch other than 0 and than the session's own is dropped; a client that requires a targeted peer also drops receiver epoch 0 and any sender other than its confirmed peer); only a frame those rules accept is admitted by number. A frame they drop touches no stream and is never a gap: after a client's own reconnect, frames still on their way to its old epoch must not make a gap and a second reconnect.",
 		"A receiver keeps one stream per sending endpoint: the sender epoch, the receiver epoch and the last sequence number accepted. A frame under another pair of epochs starts a new stream. A stream whose receiver epoch is not 0 must begin at 1; one whose receiver epoch is 0 (sent before the sender knew us) may begin at any number. Otherwise only last + 1 is accepted, and after 0xFFFFFFFF comes 1.",
 		"A duplicate is a gap.",
 		"Sequence 0 is delivered and touches no stream and takes no number. Empty data frames (the epoch announce) and keepalives always carry sequence 0, and so does a server's frame to an endpoint whose epoch it has not learned; a client's frames before it learns the server's epoch are numbered.",
-		"A sender keeps one lane per destination (a client has one): the last number used under one pair of epochs. A lane restarts at 1 when either epoch of the pair differs from the last frame's, and every lane is dropped when the local epoch changes (a reconnect); a server drops a peer's lane with its queue. Resetting a client's peer binding without a new local epoch changes nothing.",
+		"A sender keeps one lane per destination (a client has one): the last number used under one pair of epochs. A lane restarts at 1 when either epoch of the pair (sender or receiver) differs from the last frame's. When the local epoch changes (a reconnect) every lane and every stream is dropped; a server drops a peer's lane with its queue. Resetting a client's peer binding without a new local epoch changes nothing.",
 		"A number is taken when the frame goes on the bridge, never when it is queued: a frame dropped as stale takes none, and a send that fails has spent its number.",
 		"A gap on a client: nothing more is delivered from that stream and the session starts over (a reconnect). A gap on a server: that endpoint's stream is broken, its frames are dropped until the endpoint sends under a new sender epoch, and the server sends it a reset. The server keeps going.",
-		"A reset has the server's epoch as sender, the sender epoch of the frame it answers as receiver, and as sequence the last number accepted from that endpoint, which is 0 when none was (a reset may carry sequence 0). The first reset goes out at the gap; each later frame on the broken stream is answered with the reset again, at most once a second per sending endpoint.",
-		"A reset is acted on only by a client, only when its sender epoch is the confirmed peer's, its receiver epoch is the client's own, and, when an endpoint is latched for the peer, it comes from that endpoint. It starts the session over. A server ignores resets.",
+		"A reset has the server's epoch as sender, the sender epoch of the frame it answers as receiver, and as sequence the last number accepted from that endpoint, which is 0 when none was (a reset may carry sequence 0). The first reset goes out at the gap and does not count toward the rate: the first numbered frame that arrives on the broken stream after it is answered at once, and after that a reset is repeated at most once a second per sending endpoint (counted from the last repeat).",
+		"A reset is acted on only by a client, only when its sender epoch is the confirmed peer's, its receiver epoch is the client's own, and, when an endpoint is latched for the peer, it comes from that endpoint. An endpoint is latched when the client admits a data frame (an empty one included) from its confirmed peer; before that a reset from any endpoint is taken. It starts the session over. A server ignores resets.",
+		"The largest data frame is 16384 bytes, so the largest body is 16367 bytes; an encoder refuses a longer one. A receiver's table holds 256 streams, and when a new endpoint arrives the stream unseen longest is forgotten first.",
 		"A receiver must not rely on a reset arriving: the bridge can lose it, and one that reaches a client before it knows the server's epoch is ignored. The repeats are what make a gap end in a reconnect.",
-		"In senders, op send puts a body through the session's send path and frame is what must go on the bridge; peer_epoch is the receiver epoch the sender knows for that destination (0 when it does not know it yet); a server's to is the destination endpoint, and an empty to is a broadcast. Op keepalive gives the keepalive frame in the known peer epoch. Op new_local_epoch is a reconnect: the local epoch becomes epoch and every lane is dropped. Op lane_last stands for that many frames already sent on that lane.",
+		"In senders, op send puts a body through the session's send path and frame is what must go on the bridge; peer_epoch is the receiver epoch the sender knows for that destination (0 when it does not know it yet); a server's to is the destination endpoint, and an empty to is a broadcast, which has no peer_epoch and always goes out with receiver epoch 0. Op keepalive gives the keepalive frame in the known peer epoch. Op new_local_epoch is a reconnect: the local epoch becomes epoch and every lane is dropped. Op lane_last stands for that many frames already sent on that lane.",
 	}
 }
 
@@ -166,7 +173,6 @@ func ktalkVectors() vectors {
 
 	c, s, d := clientEpoch, serverEpoch, secondEpoch
 	cli1, cli2, cli3 := ptr("cli00001"), ptr("cli00002"), ptr("cli00003")
-	room := ptr("")
 	b := hexOf
 	return vectors{
 		Schema: 2,
@@ -197,6 +203,16 @@ func ktalkVectors() vectors {
 			{Name: "client_frames_after_a_gap_are_dropped", Role: "client", Endpoint: "srv00001", LocalEpoch: c, PeerEpoch: s,
 				Frames:    []string{dataTo(s, c, 1, 1), dataTo(s, c, 2, 2), dataTo(s, c, 4, 4), dataTo(s, c, 5, 5)},
 				Delivered: []string{b(1), b(2)}, Outcome: "reconnect"},
+			{Name: "client_stale_frame_of_another_receiver_epoch_is_no_gap", Role: "client", Endpoint: "srv00001", LocalEpoch: c, PeerEpoch: s,
+				// The middle frame is for the client's epoch before a reconnect: the epoch rules drop it, so
+				// it touches no stream. Admitted first, its number would be a gap.
+				Frames:    []string{dataTo(s, c, 1, 1), dataTo(s, d, 2, 9), dataTo(s, c, 2, 2)},
+				Delivered: []string{b(1), b(2)}, Outcome: "none"},
+			{Name: "client_stale_frame_numbered_one_is_no_new_stream", Role: "client", Endpoint: "srv00001", LocalEpoch: c, PeerEpoch: s,
+				// Admitted first, this frame would start a stream of its own at 1, and the next frame for
+				// the client would then have to begin at 1 and be a gap.
+				Frames:    []string{dataTo(s, c, 1, 1), dataTo(s, d, 1, 9), dataTo(s, c, 2, 2)},
+				Delivered: []string{b(1), b(2)}, Outcome: "none"},
 			{Name: "duplicate", Role: "client", Endpoint: "srv00001", LocalEpoch: c, PeerEpoch: s,
 				Frames:    []string{dataTo(s, c, 1, 1), dataTo(s, c, 1, 1)},
 				Delivered: []string{b(1)}, Outcome: "reconnect"},
@@ -291,7 +307,7 @@ func ktalkVectors() vectors {
 			}},
 			{Name: "server_unknown_epoch_and_broadcast_are_unsequenced", Role: "server", LocalEpoch: s, Steps: []senderStep{
 				sendStep(cli3, 0, "01", seqFrame{senderEpoch: s, body: []byte{1}}),
-				sendStep(room, 0, "02", seqFrame{senderEpoch: s, body: []byte{2}}),
+				broadcastStep("02", seqFrame{senderEpoch: s, body: []byte{2}}),
 				sendStep(cli3, c, "03", seqFrame{senderEpoch: s, receiverEpoch: c, seq: 1, body: []byte{3}}),
 			}},
 		},
@@ -357,6 +373,10 @@ func checkValidFrame(t *testing.T, f vectorFrame) {
 func replayStream(t *testing.T, st vectorStream) {
 	t.Helper()
 	js, c := newModeSession(t, frameSequenced, st.Role == "server", st.LocalEpoch)
+	// All the frames of an entry arrive at one instant, on a clock the test
+	// holds still: the repeat of a reset must not depend on the wall clock.
+	instant := time.Unix(1_000_000, 0)
+	js.seqNow = func() time.Time { return instant }
 	if st.Role == "client" {
 		js.peerEpoch.Store(st.PeerEpoch)
 	}
@@ -407,7 +427,9 @@ func replaySender(t *testing.T, sc vectorSender) {
 		switch step.Op {
 		case "send":
 			before := len(c.sentNow())
-			setKnownPeerEpoch(js, step.To, *step.PeerEpoch)
+			if step.PeerEpoch != nil {
+				setKnownPeerEpoch(js, step.To, *step.PeerEpoch)
+			}
 			body := mustDecodeHex(t, *step.BodyHex)
 			var err error
 			if step.To != nil && *step.To != "" {

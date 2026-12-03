@@ -569,6 +569,8 @@ func TestAGapBeforeTheClientKnewTheServerEndsInItsReconnect(t *testing.T) {
 // ten of them at once make one more reset.
 func TestTenFramesOnABrokenStreamMakeOneMoreReset(t *testing.T) {
 	srv, out := newModeSession(t, frameSequenced, true, serverEpoch)
+	instant := time.Unix(1_000_000, 0) // ten frames at one instant, whatever the machine does
+	srv.seqNow = func() time.Time { return instant }
 	feed(t, srv, "cli00001", sequencedData(clientEpoch, serverEpoch, 1, "a"))
 	feed(t, srv, "cli00001", sequencedData(clientEpoch, serverEpoch, 3, "c"))
 	if got := len(resetsOf(out)); got != 1 {
