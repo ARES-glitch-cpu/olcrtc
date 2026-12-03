@@ -55,3 +55,15 @@ func TestRelayWindowFixedFollowsTheBuild(t *testing.T) {
 		t.Fatalf("RelayWindowFixed() = %d for an unparsable value, want 0", got)
 	}
 }
+
+// The relay-only TURN-over-443 hook is a tagged build's alone.
+func TestICERelayTURNS443FollowsTheBuild(t *testing.T) {
+	t.Setenv("OLCRTC_TEST_ICE_RELAY", "turns443")
+	if got := ICERelayTURNS443(); got != tagged {
+		t.Fatalf("ICERelayTURNS443() = %v, want %v for this build", got, tagged)
+	}
+	t.Setenv("OLCRTC_TEST_ICE_RELAY", "x")
+	if ICERelayTURNS443() {
+		t.Fatal("ICERelayTURNS443() true for an unknown value")
+	}
+}

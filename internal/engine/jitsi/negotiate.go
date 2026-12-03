@@ -73,6 +73,7 @@ func (s *Session) completeJingleSetup(ctx context.Context, jSess *j.Session) err
 		if err := s.openBridgeSCTP(ctx, jSess); err != nil {
 			return err
 		}
+		s.sctpPending.Store(false)
 	}
 
 	s.goLaunch(s.recvLoop)
@@ -230,6 +231,7 @@ func (s *Session) newConferencePeerConnection(jSess *j.Session) (*webrtc.PeerCon
 	}
 	pcConfig := jSess.IceConfig()
 	pcConfig.ICEServers = engine.NormaliseICEServers(pcConfig.ICEServers)
+	pcConfig = s.iceConfig(pcConfig)
 	pcConfig.SDPSemantics = webrtc.SDPSemanticsPlanB
 	pc, err := api.NewPeerConnection(pcConfig)
 	if err != nil {
@@ -276,9 +278,9 @@ func (s *Session) preparePeerConnection(
 	// ai-generated: this call. Every path to a PeerConnection (first join,
 	// rejoin, full reconnect) answers the session-initiate cached here.
 	s.noteSources(neg.JingleStanza, true)
-	neg.OnIceConnectionStateChange = func(state webrtc.ICEConnectionState) {
-		logger.Debugf("jitsi ICE state: %s", state)
-	}
+	//nolint:contextcheck // the watch follows the peer connection's own context
+	neg.OnIceConnectionStateChange = func(state webrtc.ICEConnectionState) { s.onICEState(pc, state) }
+	s.sctpPending.Store(sctpBridge)
 
 	trickleCtx, trickleCancel := context.WithCancel(ctx)
 	s.setTrickleCancel(trickleCancel)
@@ -441,6 +443,7 @@ func (s *Session) handleRemoteTrack(track *webrtc.TrackRemote, recv *webrtc.RTPR
 func (s *Session) handlePeerConnectionState(state webrtc.PeerConnectionState) {
 	logger.Debugf("jitsi pc state: %s", state.String())
 	if state == webrtc.PeerConnectionStateFailed && !s.closed.Load() {
+		s.noteFailedICE()
 		s.requestReconnect("jitsi peer connection failed")
 	}
 }

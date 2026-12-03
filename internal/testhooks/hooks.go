@@ -123,3 +123,23 @@ func RelayWindowFixed() uint64 {
 	}
 	return n
 }
+
+// iceRelayEnv names the variable ICERelayTURNS443 reads.
+const iceRelayEnv = "OLCRTC_TEST_ICE_RELAY"
+
+// ICERelayTURNS443 reports whether OLCRTC_TEST_ICE_RELAY is "turns443": a
+// Jitsi session then offers only turns:<host>:443 servers and gathers relay
+// candidates alone, which is how the live run measures one TURN host over the
+// path a TLS-only network leaves. Another non-empty value is logged and
+// ignored, so a mistyped mode does not pass for a relay run.
+func ICERelayTURNS443() bool {
+	v := os.Getenv(iceRelayEnv)
+	switch v {
+	case "":
+		return false
+	case "turns443":
+		return true
+	}
+	logger.Warnf("testhooks: %s=%q ignored", iceRelayEnv, v)
+	return false
+}

@@ -95,6 +95,15 @@ type Session struct {
 	// one (Kontur Talk); non-empty marks a signal session, and the config.js
 	// guard answers with it.
 	signalURL string
+	// turns is the signal session's TURN rotation (turnhosts.go); it lives
+	// here, not on a peer connection, so a rejoin keeps what it learned.
+	turns turnRotation
+	// relayDeadline is how long a relay pair may take to bring SCTP up; zero
+	// takes relaySCTPDeadline. Tests shorten it.
+	relayDeadline time.Duration
+	// sctpPending is set while a bridge SCTP is being opened on the current
+	// peer connection.
+	sctpPending atomic.Bool
 	// sequenced is the session's frame mode, fixed by New from the first
 	// credentials: a refresh replaces host, room and signalling URL, never
 	// this. seqOut holds the numbering lane toward each destination, seqIn
