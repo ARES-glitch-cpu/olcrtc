@@ -427,12 +427,13 @@ func shouldRetryWithFallback(joinErr error, discoveryFailed bool) bool {
 // server refused the web host the library fell back to.
 func (s *Session) joinMUC(ctx context.Context) (*j.Session, error) {
 	cfg, disc := s.joinConfig(false)
+	host := cfg.Host
 	jSess, err := j.JoinMUC(ctx, cfg)
 	failure := disc.failure()
 	fallback := shouldRetryWithFallback(err, failure != "")
 	if fallback {
 		logger.Infof("jitsi: server refused XMPP domain %s, config.js unavailable (%s); retrying with %s",
-			s.host, failure, fallbackXMPPDomain)
+			host, failure, fallbackXMPPDomain)
 		cfg, _ = s.joinConfig(true)
 		jSess, err = j.JoinMUC(ctx, cfg)
 	}
@@ -448,7 +449,7 @@ func (s *Session) joinMUC(ctx context.Context) (*j.Session, error) {
 	case domain != "":
 		logger.Infof("jitsi: XMPP domain %s (from config.js)", domain)
 	default:
-		logger.Infof("jitsi: XMPP domain %s (web host; config.js unavailable: %s)", s.host, failure)
+		logger.Infof("jitsi: XMPP domain %s (web host; config.js unavailable: %s)", host, failure)
 	}
 	return jSess, nil
 }
@@ -461,11 +462,12 @@ func (s *Session) joinConfig(fallback bool) (j.Config, *configJS) {
 		*client = *s.httpClient
 	}
 	disc := newConfigJS(client.Transport, fallback, s.configJSLimits)
-	disc.signal = s.signalURL
+	host, room, signal := s.target()
+	disc.signal = signal
 	client.Transport = disc
 	return j.Config{
-		Host:       s.host,
-		Room:       s.room,
+		Host:       host,
+		Room:       room,
 		Nick:       s.name,
 		Debug:      logger.IsVerbose(),
 		HTTPClient: client,

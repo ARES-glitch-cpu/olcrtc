@@ -68,6 +68,9 @@ type Session struct {
 	engine.Reconnector
 	engine.VideoTrackState
 
+	// credMu guards host, room and signalURL, which a refresh replaces; read
+	// them through target.
+	credMu     sync.RWMutex
 	host       string
 	room       string
 	name       string
@@ -83,6 +86,9 @@ type Session struct {
 	// one (Kontur Talk); non-empty marks a signal session, and the config.js
 	// guard answers with it.
 	signalURL string
+	// refresh issues fresh credentials before every rejoin; nil keeps the
+	// session's own.
+	refresh func(context.Context) (engine.Credentials, error)
 
 	onData              func([]byte)
 	onPeerData          func(peerID string, data []byte)
@@ -204,6 +210,7 @@ func New(_ context.Context, cfg engine.Config) (engine.Session, error) {
 		host:                host,
 		room:                room,
 		signalURL:           signalURL,
+		refresh:             cfg.Refresh,
 		name:                name,
 		resolver:            cfg.Resolver,
 		pion:                cfg.Pion(), // ai-generated (net.ice_local_ip)
@@ -274,7 +281,8 @@ func (s *Session) Connect(ctx context.Context) error {
 		return ErrSessionClosed
 	}
 
-	logger.Infof("jitsi: joining MUC %s/%s as %s …", s.host, s.room, s.name)
+	host, room, _ := s.target()
+	logger.Infof("jitsi: joining MUC %s/%s as %s …", host, room, s.name)
 	// ai-generated: joinMUC puts config.js discovery under the library and
 	// falls back to the docker-jitsi-meet domain (ghostlane#22).
 	jSess, err := s.joinMUC(ctx)
@@ -282,7 +290,7 @@ func (s *Session) Connect(ctx context.Context) error {
 		return err
 	}
 	s.setJSession(jSess)
-	logger.Infof("jitsi: MUC joined %s/%s; waiting for peer …", s.host, s.room)
+	logger.Infof("jitsi: MUC joined %s/%s; waiting for peer …", host, room)
 
 	s.goLaunch(s.sendLoop)
 	s.goLaunch(s.recvLoop)

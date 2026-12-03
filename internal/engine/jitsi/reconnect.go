@@ -62,7 +62,11 @@ func (s *Session) reconnect(ctx context.Context) error {
 		_ = old.Close()
 	}
 
-	logger.Infof("jitsi: rejoin %s/%s (non-blocking) ...", s.host, s.room)
+	if err := s.refreshCredentials(ctx); err != nil {
+		return err
+	}
+	host, room, _ := s.target()
+	logger.Infof("jitsi: rejoin %s/%s (non-blocking) ...", host, room)
 	joinCtx, joinCancel := context.WithTimeout(ctx, reconnectJoinTimeout)
 	// ai-generated: through joinMUC like Connect, since a session that needed
 	// the config.js fallback to connect needs it to rejoin as well.
@@ -128,7 +132,11 @@ func (s *Session) reconnectFull(ctx context.Context) error {
 	s.drainSendQueue()
 
 	const fullReconnectTimeout = 60 * time.Second
-	logger.Infof("jitsi: full reconnect %s/%s as %s ...", s.host, s.room, s.name)
+	if err := s.refreshCredentials(ctx); err != nil {
+		return err
+	}
+	host, room, _ := s.target()
+	logger.Infof("jitsi: full reconnect %s/%s as %s ...", host, room, s.name)
 
 	joinCtx, joinCancel := context.WithTimeout(ctx, reconnectJoinTimeout)
 	// ai-generated: through joinMUC, see reconnect.
@@ -193,7 +201,8 @@ func (s *Session) finishReconnect(jSess *j.Session, mode string) {
 	}
 	s.notifyReconnect()
 	s.lastReconnectAt.Store(time.Now().UnixNano())
-	logger.Infof("jitsi: reconnected %s/%s (%s); colibri-ws=%s", s.host, s.room, mode, jSess.ColibriWS)
+	host, room, _ := s.target()
+	logger.Infof("jitsi: reconnected %s/%s (%s); colibri-ws=%s", host, room, mode, jSess.ColibriWS)
 }
 
 // drainSendQueue empties every queue in place. In place matters: a sender
