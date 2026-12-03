@@ -23,6 +23,8 @@ const (
 const (
 	providerNone     = "none"
 	providerDion     = "dion"
+	providerKtalk    = "ktalk"
+	transportData    = "datachannel"
 	transportVideo   = "videochannel"
 	transportVP8     = "vp8channel"
 	transportSEI     = "seichannel"
@@ -52,6 +54,8 @@ var (
 	ErrUnsupportedProvider = errors.New("unsupported provider")
 	ErrDionTransport       = errors.New(
 		"provider dion carries only the vp8channel transport (set transport to vp8channel)")
+	ErrKtalkTransport = errors.New(
+		"provider ktalk carries only the datachannel transport (set transport to datachannel)")
 	ErrUnsupportedTransport = errors.New("unsupported transport")
 	ErrTransportRequired    = errors.New(
 		"transport required (set transport to datachannel, videochannel, seichannel or vp8channel)")

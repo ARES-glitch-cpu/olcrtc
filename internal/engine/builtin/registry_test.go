@@ -71,3 +71,16 @@ func TestDionRegistered(t *testing.T) {
 		t.Errorf("engine.Available() = %v, want it to contain %q", got, "dion")
 	}
 }
+
+// ktalk is a Jitsi feeder: its auth provider is wired in every build, and it
+// is a provider name of its own (the engine behind it stays jitsi).
+func TestKtalkRegistered(t *testing.T) {
+	builtin.RegisterDefaults()
+
+	if got := builtin.Available(); !slices.Contains(got, "ktalk") {
+		t.Errorf("builtin.Available() = %v, want it to contain %q", got, "ktalk")
+	}
+	if got := auth.Available(); !slices.Contains(got, "ktalk") {
+		t.Errorf("auth.Available() = %v, want it to contain %q", got, "ktalk")
+	}
+}
