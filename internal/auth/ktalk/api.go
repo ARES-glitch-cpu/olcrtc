@@ -49,10 +49,13 @@ type caller struct {
 	origin string // "https://<host>" of the link, what the browser would say
 }
 
-// classify maps a non-200 status of a call to its class.
+// classify maps a non-200 status of a call to its class. 408, 425 and 429 are
+// the unreachable class on every call.
 func classify(c call, status int) error {
 	switch {
-	case status >= 500:
+	case status >= 500, status == http.StatusRequestTimeout, status == http.StatusTooEarly,
+		status == http.StatusTooManyRequests:
+		// The service asks to be tried later: neither a refusal nor an unknown space.
 		return ErrUnreachable
 	case c == callContext && status >= 300 && status < 500:
 		return ErrSpaceUnknown

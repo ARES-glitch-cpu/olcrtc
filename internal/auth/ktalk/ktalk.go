@@ -192,7 +192,9 @@ func parseLink(raw string) (string, string, error) {
 	if raw == "" {
 		return "", "", auth.ErrRoomIDRequired
 	}
-	if i := strings.Index(raw, "://"); i >= 0 {
+	// A scheme is what precedes "://" with no '/', '?' or '#' before it: a URL
+	// in the query or the fragment is part of the dropped tail.
+	if i := strings.Index(raw, "://"); i >= 0 && !strings.ContainsAny(raw[:i], "/?#") {
 		if !strings.EqualFold(raw[:i], "https") {
 			return "", "", ErrInvalidRoomURL
 		}

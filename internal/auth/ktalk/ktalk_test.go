@@ -133,6 +133,8 @@ func TestParseLinkShapes(t *testing.T) {
 		"https://acme.ktalk.ru/abcdefghijkl/",
 		"https://acme.ktalk.ru/abcdefghijkl?utm_source=x#top",
 		"  https://acme.ktalk.ru/abcdefghijkl  ",
+		"acme.ktalk.ru/abcdefghijkl?next=https://x",
+		"https://acme.ktalk.ru/abcdefghijkl#https://x",
 	}
 	for _, in := range good {
 		host, room, err := parseLink(in)
@@ -147,6 +149,7 @@ func TestParseLinkShapes(t *testing.T) {
 
 	bad := []string{
 		"http://acme.ktalk.ru/abcdefghijkl",
+		"ftp://acme.ktalk.ru/abcdefghijkl",
 		"https://ktalk.ru/abcdefghijkl",
 		"https://a.b.ktalk.ru/abcdefghijkl",
 		"https://acme.ktalk.ru.example.org/abcdefghijkl",
@@ -267,6 +270,14 @@ func TestIssueSortsFailuresIntoThreeClasses(t *testing.T) {
 		{"context 302", fakeBehavior{contextStatus: 302}, ErrSpaceUnknown},
 		{"context 500", fakeBehavior{contextStatus: 500}, ErrUnreachable},
 		{"room 503", fakeBehavior{roomStatus: 503}, ErrUnreachable},
+		{"context 429", fakeBehavior{contextStatus: 429}, ErrUnreachable},
+		{"session 429", fakeBehavior{sessionStatus: 429}, ErrUnreachable},
+		{"room 429", fakeBehavior{roomStatus: 429}, ErrUnreachable},
+		{"room 408", fakeBehavior{roomStatus: 408}, ErrUnreachable},
+		{"session 500 (guard)", fakeBehavior{sessionStatus: 500}, ErrUnreachable},
+		{"session 302 (guard)", fakeBehavior{sessionStatus: 302}, ErrUnreachable},
+		{"room 302 (guard)", fakeBehavior{roomStatus: 302}, ErrUnreachable},
+		{"session 204 (guard)", fakeBehavior{sessionStatus: 204}, ErrUnreachable},
 		{"session without token", fakeBehavior{sessionBody: `{"expiresIn":1}`}, ErrUnreachable},
 		{"session with a odd token", fakeBehavior{sessionBody: `{"token":"a b"}`}, ErrUnreachable},
 		{"room without conferenceId", fakeBehavior{roomBody: `{"allowAnonymous":true}`}, ErrUnreachable},
