@@ -20,6 +20,11 @@ var constrained atomic.Bool //nolint:gochecknoglobals // process-wide memory pro
 // changes shape mid-flight wants.
 func UseConstrainedBuffers() { constrained.Store(true) }
 
+// UseDesktopBuffers selects the regular desktop/server-sized windows.
+// Call before creating any sessions. Desktop processes are allowed to grow
+// and benefit from the full KCP/smux bandwidth-delay product.
+func UseDesktopBuffers() { constrained.Store(false) }
+
 // BuffersAreConstrained reports the profile chosen for this process.
 func BuffersAreConstrained() bool { return constrained.Load() }
 
