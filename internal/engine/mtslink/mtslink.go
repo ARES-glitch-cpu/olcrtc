@@ -32,6 +32,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -202,6 +204,19 @@ func (s *Session) httpClient() *http.Client {
 	return protect.NewHTTPClient(resolver)
 }
 
+// proxyEnvironmentConfigured reports whether this process was given an
+// explicit HTTP(S) proxy. The Pion ICE active-TCP path uses its configured
+// proxy dialer for peer TCP candidates; leaving it unset preserves the
+// original interface-bound direct dial in direct mode.
+func proxyEnvironmentConfigured() bool {
+	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		if strings.TrimSpace(os.Getenv(key)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // newAPI is pion set up as the endpoint the SFU expects: VP9 with its
 // retransmission stream and opus, the feedback a browser offers, and the
 // default interceptors - reports, NACK both ways and transport-wide
@@ -248,7 +263,7 @@ func (s *Session) newAPI() (*webrtc.API, error) {
 		Resolver:         s.cfg.Resolver,
 		LoggerFactory:    logger.NewPionLoggerFactory(),
 		IPv4Only:         true,
-		ProxyDialer:      true,
+		ProxyDialer:      proxyEnvironmentConfigured(),
 		DisableMulticast: true,
 	}))
 	if err != nil {
