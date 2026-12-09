@@ -136,9 +136,9 @@ func TestProxyFromEnvironmentUsesSeparateCredentials(t *testing.T) {
 	if proxyURL == nil || proxyURL.User == nil {
 		t.Fatalf("proxy URL = %v, want credentials", proxyURL)
 	}
-	user, password := proxyURL.User.Username()
+	user := proxyURL.User.Username()
 	gotPassword, _ := proxyURL.User.Password()
 	if user != "corp user" || gotPassword != "secret" {
-		t.Fatalf("proxy credentials = %q:%q", user, password)
+		t.Fatalf("proxy credentials = %q:%q", user, gotPassword)
 	}
 }
