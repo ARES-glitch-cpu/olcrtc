@@ -88,10 +88,12 @@ func networkSettings(opts PionSettingsOptions, protectedNet *protect.ProtectedNe
 			settings.SetIPFilter(filter)
 		}
 		applyDTLS(settings, opts.DTLSProfile)
-		if protectedNet == nil {
-			return
+		if protectedNet != nil {
+			settings.SetNet(protectedNet)
 		}
-		settings.SetNet(protectedNet)
+		// ICE proxy dialing is independent of ProtectedNet. Desktop platforms
+		// do not need the Android socket protector, but still need HTTP CONNECT
+		// for TCP candidates when a corporate proxy is configured.
 		if opts.ProxyDialer {
 			settings.SetICEProxyDialer(protect.NewProxyDialer(opts.Resolver))
 		}
