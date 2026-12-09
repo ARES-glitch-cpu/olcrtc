@@ -92,7 +92,7 @@ func newTLSConfig() *tls.Config {
 // newHTTPTransport returns an HTTP transport using protected sockets and sane timeouts.
 func newHTTPTransport(lookups ...Lookup) *http.Transport {
 	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 proxyFromEnvironment,
 		DialContext:           NewDialer(lookups...).DialContext,
 		TLSClientConfig:       newTLSConfig(),
 		ForceAttemptHTTP2:     true,
@@ -222,7 +222,7 @@ func NewWebSocketDialer(handshakeTimeout time.Duration, lookups ...Lookup) webso
 	}
 	return websocket.Dialer{
 		NetDialContext:   NewDialer(lookups...).DialContext,
-		Proxy:            http.ProxyFromEnvironment,
+		Proxy:            proxyFromEnvironment,
 		TLSClientConfig:  newTLSConfig(),
 		HandshakeTimeout: handshakeTimeout,
 	}
@@ -252,9 +252,11 @@ type ProxyDialer struct {
 	dialer *Dialer
 }
 
-// Dial connects to the address on the named network using a protected socket.
+// Dial connects to the ICE peer directly when no corporate proxy is configured,
+// or through an HTTP CONNECT tunnel when HTTP_PROXY / HTTPS_PROXY is set.
+// A configured proxy is fail-closed: a proxy error never falls back to direct.
 func (d *ProxyDialer) Dial(network, addr string) (net.Conn, error) {
-	return d.dialer.Dial(network, addr)
+	return d.dialHTTPConnect(network, addr)
 }
 
 // NewProxyDialer returns a proxy.Dialer that protects ICE sockets.

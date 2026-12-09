@@ -248,6 +248,7 @@ func (s *Session) newAPI() (*webrtc.API, error) {
 		Resolver:         s.cfg.Resolver,
 		LoggerFactory:    logger.NewPionLoggerFactory(),
 		IPv4Only:         true,
+		ProxyDialer:      true,
 		DisableMulticast: true,
 	}))
 	if err != nil {
