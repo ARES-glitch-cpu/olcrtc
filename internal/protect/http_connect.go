@@ -125,3 +125,20 @@ type bufferedProxyConn struct {
 func (c *bufferedProxyConn) Read(p []byte) (int, error) {
 	return c.reader.Read(p)
 }
+
+// proxyFromEnvironment is http.ProxyFromEnvironment with support for the
+// desktop client's separately supplied credentials. The standard library
+// still owns proxy selection and NO_PROXY handling.
+func proxyFromEnvironment(req *http.Request) (*url.URL, error) {
+	proxyURL, err := http.ProxyFromEnvironment(req)
+	if err != nil || proxyURL == nil {
+		return proxyURL, err
+	}
+	user := os.Getenv("OLCRTC_PROXY_USER")
+	if user == "" {
+		return proxyURL, nil
+	}
+	copyURL := *proxyURL
+	copyURL.User = url.UserPassword(user, os.Getenv("OLCRTC_PROXY_PASSWORD"))
+	return &copyURL, nil
+}
