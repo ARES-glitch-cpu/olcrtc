@@ -252,9 +252,11 @@ type ProxyDialer struct {
 	dialer *Dialer
 }
 
-// Dial connects to the address on the named network using a protected socket.
+// Dial connects to the ICE peer directly when no corporate proxy is configured,
+// or through an HTTP CONNECT tunnel when HTTP_PROXY / HTTPS_PROXY is set.
+// A configured proxy is fail-closed: a proxy error never falls back to direct.
 func (d *ProxyDialer) Dial(network, addr string) (net.Conn, error) {
-	return d.dialer.Dial(network, addr)
+	return d.dialHTTPConnect(network, addr)
 }
 
 // NewProxyDialer returns a proxy.Dialer that protects ICE sockets.
