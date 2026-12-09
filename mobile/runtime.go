@@ -73,15 +73,20 @@ type Runtime struct {
 
 // New returns an idle Runtime with documented mobile defaults.
 func New() *Runtime {
+	client.UseConstrainedBuffers()
+	return newRuntime(runPublicClient)
+}
+
+// NewDesktop returns a Runtime for a desktop process that does not have the
+// mobile VPN extension's hard memory ceiling. It preserves the regular KCP
+// and smux windows so high-latency desktop tunnels can fill their bandwidth
+// delay product. Use New for iOS/Android VPN hosts.
+func NewDesktop() *Runtime {
+	client.UseDesktopBuffers()
 	return newRuntime(runPublicClient)
 }
 
 func newRuntime(runner clientRunner) *Runtime {
-	// Every host of this package is a phone: an iOS packet tunnel extension
-	// with a ~50 MB ceiling, or the Android VPN service. Server-sized receive
-	// windows get the extension killed mid-transfer, which the app can only
-	// report as "the packet tunnel is down".
-	client.UseConstrainedBuffers()
 	client.RegisterDefaults()
 	return &Runtime{
 		defaults: defaultRuntimeConfig(),
