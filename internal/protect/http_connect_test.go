@@ -100,7 +100,13 @@ func TestProxyDialerDoesNotFallBackWhenProxyRejectsCONNECT(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		_, _ = io.Copy(io.Discard, conn)
+		reader := bufio.NewReader(conn)
+		for {
+			line, readErr := reader.ReadString('\n')
+			if readErr != nil || line == "\r\n" {
+				break
+			}
+		}
 		_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
 	}()
 
