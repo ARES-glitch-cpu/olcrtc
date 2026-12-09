@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -113,5 +114,31 @@ func TestProxyDialerDoesNotFallBackWhenProxyRejectsCONNECT(t *testing.T) {
 	_, err = NewProxyDialer().Dial("tcp", "203.0.113.7:443")
 	if err == nil || !strings.Contains(err.Error(), "status 407") {
 		t.Fatalf("Dial error = %v, want HTTP 407 and no direct fallback", err)
+	}
+}
+
+func TestProxyFromEnvironmentUsesSeparateCredentials(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://proxy.example:8080")
+	t.Setenv("https_proxy", "")
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("http_proxy", "")
+	t.Setenv("OLCRTC_PROXY_USER", "corp user")
+	t.Setenv("OLCRTC_PROXY_PASSWORD", "secret")
+
+	req, err := http.NewRequest(http.MethodPost, "https://mts.example/join", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyURL, err := proxyFromEnvironment(req)
+	if err != nil {
+		t.Fatalf("proxyFromEnvironment = %v", err)
+	}
+	if proxyURL == nil || proxyURL.User == nil {
+		t.Fatalf("proxy URL = %v, want credentials", proxyURL)
+	}
+	user, password := proxyURL.User.Username()
+	gotPassword, _ := proxyURL.User.Password()
+	if user != "corp user" || gotPassword != "secret" {
+		t.Fatalf("proxy credentials = %q:%q", user, password)
 	}
 }
