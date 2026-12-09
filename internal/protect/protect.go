@@ -92,7 +92,7 @@ func newTLSConfig() *tls.Config {
 // newHTTPTransport returns an HTTP transport using protected sockets and sane timeouts.
 func newHTTPTransport(lookups ...Lookup) *http.Transport {
 	return &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 proxyFromEnvironment,
 		DialContext:           NewDialer(lookups...).DialContext,
 		TLSClientConfig:       newTLSConfig(),
 		ForceAttemptHTTP2:     true,
@@ -222,7 +222,7 @@ func NewWebSocketDialer(handshakeTimeout time.Duration, lookups ...Lookup) webso
 	}
 	return websocket.Dialer{
 		NetDialContext:   NewDialer(lookups...).DialContext,
-		Proxy:            http.ProxyFromEnvironment,
+		Proxy:            proxyFromEnvironment,
 		TLSClientConfig:  newTLSConfig(),
 		HandshakeTimeout: handshakeTimeout,
 	}
