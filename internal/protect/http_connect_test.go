@@ -1,0 +1,111 @@
+package protect
+
+import (
+	"bufio"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"testing"
+)
+
+func TestProxyDialerUsesAuthenticatedHTTPConnect(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	t.Setenv("HTTPS_PROXY", "http://"+listener.Addr().String())
+	t.Setenv("https_proxy", "")
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("http_proxy", "")
+	t.Setenv("OLCRTC_PROXY_USER", "corp user")
+	t.Setenv("OLCRTC_PROXY_PASSWORD", "secret")
+
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			serverErr <- acceptErr
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		var headers strings.Builder
+		for {
+			line, readErr := reader.ReadString('\n')
+			if readErr != nil {
+				serverErr <- readErr
+				return
+			}
+			headers.WriteString(line)
+			if line == "\r\n" {
+				break
+			}
+		}
+		got := headers.String()
+		if !strings.HasPrefix(got, "CONNECT 203.0.113.7:443 HTTP/1.1\r\n") {
+			serverErr <- fmt.Errorf("unexpected CONNECT request: %q", got)
+			return
+		}
+		wantAuth := "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("corp user:secret"))
+		if !strings.Contains(got, wantAuth+"\r\n") {
+			serverErr <- fmt.Errorf("CONNECT request has no expected proxy authorization: %q", got)
+			return
+		}
+		if _, writeErr := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\nhello"); writeErr != nil {
+			serverErr <- writeErr
+			return
+		}
+		serverErr <- nil
+	}()
+
+	conn, err := NewProxyDialer().Dial("tcp", "203.0.113.7:443")
+	if err != nil {
+		t.Fatalf("Dial = %v", err)
+	}
+	defer conn.Close()
+
+	got := make([]byte, len("hello"))
+	if _, err := io.ReadFull(conn, got); err != nil {
+		t.Fatalf("read tunneled bytes: %v", err)
+	}
+	if string(got) != "hello" {
+		t.Fatalf("tunneled bytes = %q, want hello", got)
+	}
+	if err := <-serverErr; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProxyDialerDoesNotFallBackWhenProxyRejectsCONNECT(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	t.Setenv("HTTPS_PROXY", "http://"+listener.Addr().String())
+	t.Setenv("https_proxy", "")
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("http_proxy", "")
+	t.Setenv("OLCRTC_PROXY_USER", "")
+	t.Setenv("OLCRTC_PROXY_PASSWORD", "")
+
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.Copy(io.Discard, conn)
+		_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
+	}()
+
+	_, err = NewProxyDialer().Dial("tcp", "203.0.113.7:443")
+	if err == nil || !strings.Contains(err.Error(), "status 407") {
+		t.Fatalf("Dial error = %v, want HTTP 407 and no direct fallback", err)
+	}
+}
