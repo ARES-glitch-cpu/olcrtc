@@ -61,6 +61,11 @@ const (
 // used for it.
 func UseConstrainedBuffers() { hostprofile.UseConstrainedBuffers() }
 
+// UseDesktopBuffers selects regular desktop/server-sized receive windows.
+// Call before starting sessions; unlike mobile VPN hosts, desktop processes
+// can use the full KCP and smux bandwidth-delay product.
+func UseDesktopBuffers() { hostprofile.UseDesktopBuffers() }
+
 // BuffersAreConstrained reports the profile chosen for this process.
 func BuffersAreConstrained() bool { return hostprofile.BuffersAreConstrained() }
 
