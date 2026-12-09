@@ -204,6 +204,12 @@ func toTransportOptions(options TransportOptions) transport.Options {
 	}
 }
 
+// UseDesktopBuffers selects the regular desktop/server-sized KCP and smux
+// receive windows. Call before starting a session in a desktop process.
+func UseDesktopBuffers() {
+	runtimecfg.UseDesktopBuffers()
+}
+
 // RegisterDefaults registers the built-in providers, engines, and transports.
 // New calls it automatically. Manual calls are only needed after custom registry
 // manipulation or extension. It is safe to call multiple times.
