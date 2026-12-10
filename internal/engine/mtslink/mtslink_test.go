@@ -374,11 +374,9 @@ func TestSessionJoinsPublishesAndHearsTheRelay(t *testing.T) {
 		}
 	}
 
-	// The offer: the published camera, a microphone line, the one audio
-	// player the SFU allows, and nine video slots - the web client's layout
-	// less the line it leaves inactive and the data channel, neither of which
-	// the SFU asks for.
-	want := make([]string, 0, 3+receiveSlots)
+	// The client offer: its published camera, a microphone line, the one
+	// audio player the SFU allows, and one receive slot for its server peer.
+	want := make([]string, 0, 3+clientReceiveSlots)
 	want = append(want, "video sendrecv", "audio sendrecv", "audio recvonly")
 	for range clientReceiveSlots {
 		want = append(want, "video recvonly")
