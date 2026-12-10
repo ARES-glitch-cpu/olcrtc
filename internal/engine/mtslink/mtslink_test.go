@@ -655,3 +655,65 @@ func TestClientSessionUsesOneMTSLinkReceiveSlot(t *testing.T) {
 	}
 }
 
+
+func TestGenerationDisconnectTimerCancelledWhenConnectionReturns(t *testing.T) {
+	gen := newGeneration(nil)
+	expired := make(chan struct{}, 1)
+	gen.scheduleDisconnect(40*time.Millisecond, func() bool { return true }, func() {
+		expired <- struct{}{}
+	})
+	time.Sleep(10 * time.Millisecond)
+	gen.clearDisconnectTimer()
+	select {
+	case <-expired:
+		t.Fatal("disconnect timer fired after Connected cancelled it")
+	case <-time.After(80 * time.Millisecond):
+	}
+}
+
+func TestGenerationDisconnectTimerRequestsReconnectAfterGrace(t *testing.T) {
+	gen := newGeneration(nil)
+	disconnected := true
+	expired := make(chan struct{}, 1)
+	gen.scheduleDisconnect(20*time.Millisecond, func() bool { return disconnected }, func() {
+		expired <- struct{}{}
+	})
+	select {
+	case <-expired:
+	case <-time.After(time.Second):
+		t.Fatal("persistent Disconnected state did not expire its grace timer")
+	}
+}
+
+func TestGenerationDisconnectTimerDoesNotFireAfterRecoveryOrTeardown(t *testing.T) {
+	t.Run("recovered", func(t *testing.T) {
+		gen := newGeneration(nil)
+		disconnected := true
+		expired := make(chan struct{}, 1)
+		gen.scheduleDisconnect(30*time.Millisecond, func() bool { return disconnected }, func() {
+			expired <- struct{}{}
+		})
+		disconnected = false
+		select {
+		case <-expired:
+			t.Fatal("recovered connection triggered reconnect")
+		case <-time.After(60 * time.Millisecond):
+		}
+	})
+
+	t.Run("teardown", func(t *testing.T) {
+		gen := newGeneration(nil)
+		expired := make(chan struct{}, 1)
+		gen.scheduleDisconnect(30*time.Millisecond, func() bool { return true }, func() {
+			expired <- struct{}{}
+		})
+		gen.doneOnce.Do(func() { close(gen.done) })
+		gen.clearDisconnectTimer()
+		select {
+		case <-expired:
+			t.Fatal("torn-down generation triggered reconnect")
+		case <-time.After(60 * time.Millisecond):
+		}
+	})
+}
+
