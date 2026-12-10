@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/xtaci/smux"
@@ -58,6 +59,30 @@ func (j connectJob) open(conn net.Conn, outbound io.Writer) bool {
 type tunnelPrep struct {
 	stream *smux.Stream
 	reply  []byte
+	// retry means OpenStream raced a provider teardown: the caller should
+	// wait for the next installed session instead of returning Host Unreachable.
+	retry bool
+}
+
+
+// retryableOpenStreamFailure recognises a stream-open error caused by the
+// transport pipe being torn down during a provider reconnect. It deliberately
+// does not classify remote SOCKS/connect refusals as retryable.
+func retryableOpenStreamFailure(session *smux.Session, err error) bool {
+	if err == nil {
+		return false
+	}
+	if session != nil && session.IsClosed() {
+		return true
+	}
+	if errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	// Some mux/KCP wrappers preserve the closed-pipe text but not the
+	// underlying error identity when formatting their write failure.
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "read/write on closed pipe") ||
+		strings.Contains(message, "use of closed network connection")
 }
 
 // openTunnel opens a stream on session and has the exit dial the target. The
@@ -68,6 +93,10 @@ type tunnelPrep struct {
 func (c *Client) openTunnel(session *smux.Session, job connectJob) tunnelPrep {
 	stream, err := session.OpenStream()
 	if err != nil {
+		if retryableOpenStreamFailure(session, err) {
+			logger.Debugf("OpenStream raced provider recovery; waiting for the replacement session: %v", err)
+			return tunnelPrep{retry: true}
+		}
 		logger.Warnf("OpenStream failed: %v", err)
 		return tunnelPrep{reply: replyHostUnreachable(job.host)}
 	}
