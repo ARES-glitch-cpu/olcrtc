@@ -377,7 +377,7 @@ func TestSessionJoinsPublishesAndHearsTheRelay(t *testing.T) {
 
 	// The client offer: its published camera, a microphone line, the one
 	// audio player the SFU allows, and one receive slot for its server peer.
-	want := make([]string, 0, 3+clientReceiveSlots)
+	want := make([]string, 0, 3+receiveSlots)
 	want = append(want, "video sendrecv", "audio sendrecv", "audio recvonly")
 	for range clientReceiveSlots {
 		want = append(want, "video recvonly")
@@ -622,14 +622,15 @@ func TestServerSessionKeepsAllMTSLinkReceiveSlots(t *testing.T) {
 			received++
 		}
 	}
-	if received != serverReceiveSlots {
-		t.Fatalf("server receive slots = %d, want %d", received, serverReceiveSlots)
+	if received != receiveSlots {
+		t.Fatalf("server receive slots = %d, want %d", received, receiveSlots)
 	}
 }
 
-// A client has one authenticated remote peer, so it only needs one receive
-// slot even when other unrelated participants are present in the room.
-func TestClientSessionUsesOneMTSLinkReceiveSlot(t *testing.T) {
+// The SFU does not let the offer select a particular remote publisher.
+ // Keep all receive slots so the authenticated server track is available
+ // even when other clients or presenters are also in the room.
+func TestClientSessionKeepsAllMTSLinkReceiveSlots(t *testing.T) {
 	sfu := newFakeSFU(t)
 	cfg := sfu.config()
 	cfg.ServerSide = false
