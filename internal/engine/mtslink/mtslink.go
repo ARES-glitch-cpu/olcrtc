@@ -60,8 +60,9 @@ var (
 )
 
 const (
-	connectWait   = 30 * time.Second
-	maxReconnects = 10
+	connectWait      = 30 * time.Second
+	disconnectGrace = 8 * time.Second
+	maxReconnects   = 10
 	// serverReceiveSlots lets the multi-peer server hear every other
 	// publisher in the room. The SFU fills each slot with one publisher.
 	serverReceiveSlots = 9
@@ -117,6 +118,9 @@ type generation struct {
 	failedOnce    sync.Once
 	done          chan struct{}
 	doneOnce      sync.Once
+
+	disconnectMu    sync.Mutex
+	disconnectTimer *time.Timer
 }
 
 func newGeneration(pc *webrtc.PeerConnection) *generation {
@@ -144,8 +148,38 @@ func (gen *generation) wasConnected() bool {
 }
 
 func (gen *generation) teardown() {
+	gen.clearDisconnectTimer()
 	gen.doneOnce.Do(func() { close(gen.done) })
 	_ = gen.pc.Close()
+}
+
+// scheduleDisconnect waits out a transient ICE/WebRTC Disconnected state.
+// The timer is generation-owned and can be cancelled by Connected or teardown.
+func (gen *generation) scheduleDisconnect(grace time.Duration, stillDisconnected func() bool, expired func()) {
+	gen.disconnectMu.Lock()
+	if gen.isDone() || gen.disconnectTimer != nil {
+		gen.disconnectMu.Unlock()
+		return
+	}
+	gen.disconnectTimer = time.AfterFunc(grace, func() {
+		gen.disconnectMu.Lock()
+		gen.disconnectTimer = nil
+		gen.disconnectMu.Unlock()
+		if gen.isDone() || !stillDisconnected() {
+			return
+		}
+		expired()
+	})
+	gen.disconnectMu.Unlock()
+}
+
+func (gen *generation) clearDisconnectTimer() {
+	gen.disconnectMu.Lock()
+	if gen.disconnectTimer != nil {
+		gen.disconnectTimer.Stop()
+		gen.disconnectTimer = nil
+	}
+	gen.disconnectMu.Unlock()
 }
 
 // New builds an MTS Link session from provider credentials: URL is the room
@@ -440,8 +474,20 @@ func (s *Session) watch(gen *generation) {
 		logger.Debugf("mtslink: peer connection %s", state)
 		switch state {
 		case webrtc.PeerConnectionStateConnected:
+			gen.clearDisconnectTimer()
 			gen.connectedOnce.Do(func() { close(gen.connected) })
+		case webrtc.PeerConnectionStateDisconnected:
+			if gen.wasConnected() {
+				logger.Warnf("mtslink: peer connection disconnected; allowing %s for ICE recovery", disconnectGrace)
+				gen.scheduleDisconnect(disconnectGrace, func() bool {
+					return gen.pc.ConnectionState() == webrtc.PeerConnectionStateDisconnected
+				}, func() {
+					logger.Warnf("mtslink: peer connection stayed disconnected for %s; requesting rejoin", disconnectGrace)
+					s.reconnectAttempt(gen)
+				})
+			}
 		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
+			gen.clearDisconnectTimer()
 			if !gen.wasConnected() {
 				// A join that never connected is Connect's to report; the
 				// caller, or the supervisor running it, decides what next.
@@ -450,7 +496,7 @@ func (s *Session) watch(gen *generation) {
 			}
 			s.reconnectAttempt(gen)
 		case webrtc.PeerConnectionStateNew, webrtc.PeerConnectionStateConnecting,
-			webrtc.PeerConnectionStateDisconnected, webrtc.PeerConnectionStateUnknown:
+			webrtc.PeerConnectionStateUnknown:
 		}
 	})
 }
