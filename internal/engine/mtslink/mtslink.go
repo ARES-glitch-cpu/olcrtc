@@ -63,14 +63,12 @@ const (
 	connectWait      = 30 * time.Second
 	disconnectGrace = 8 * time.Second
 	maxReconnects   = 10
-	// serverReceiveSlots lets the multi-peer server hear every other
-	// publisher in the room. The SFU fills each slot with one publisher.
-	serverReceiveSlots = 9
-	// clientReceiveSlots is enough for the single-peer client transport:
-	// it needs one remote server track, not every other client's broadcast.
-	// Leaving nine slots open makes the SFU forward unrelated clients' tracks
-	// to every client, multiplying room traffic as more clients join.
-	clientReceiveSlots = 1
+	// MTS Link's SFU fills receive-only m-lines with room publishers.
+	// The client must open all slots: it cannot request a particular remote
+	// publisher in the offer, and the server's data track may not be the
+	// first slot when several guests share the room. Incoming frames are
+	// filtered later by the per-channel binding token and authenticated epoch.
+	receiveSlots = 9
 	// leaveWait bounds the call that takes a conference back.
 	leaveWait = 5 * time.Second
 
@@ -390,13 +388,7 @@ func (s *Session) buildPeerConnection() (*webrtc.PeerConnection, *webrtc.RTPTran
 		_ = pc.Close()
 		return nil, nil, fmt.Errorf("mtslink: audio player line: %w", err)
 	}
-	receiveSlots := clientReceiveSlots
-	side := "client"
-	if s.cfg.ServerSide {
-		receiveSlots = serverReceiveSlots
-		side = "server"
-	}
-	logger.Infof("mtslink: %s receive slots=%d", side, receiveSlots)
+	logger.Infof("mtslink: receive slots=%d", receiveSlots)
 	for range receiveSlots {
 		if _, err = add(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverDirectionRecvonly); err != nil {
 			_ = pc.Close()
