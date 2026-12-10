@@ -12,8 +12,9 @@
 //     from the next one after a packet it could not repair. It asks for one
 //     with RTCP PLI; the engine passes the request on
 //     (engine.KeyframeRequestSource).
-//   - Nine receive slots, filled with the room's publishers without being
-//     asked: a room of ten is one where everybody sees everybody.
+//   - The server opens nine receive slots for its many clients. A client
+//     opens one: it has a single authenticated remote peer and should not
+//     subscribe to every other participant's broadcast in a shared room.
 //   - Every candidate twice: UDP and passive TCP, both on port 443 of the
 //     SFU. The engine offers UDP alone unless the room link asks otherwise
 //     ("…?ice=tcp" or "…?ice=both", roomhint): over TCP it dials the SFU's
