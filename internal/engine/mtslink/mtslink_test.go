@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -688,12 +689,13 @@ func TestGenerationDisconnectTimerRequestsReconnectAfterGrace(t *testing.T) {
 func TestGenerationDisconnectTimerDoesNotFireAfterRecoveryOrTeardown(t *testing.T) {
 	t.Run("recovered", func(t *testing.T) {
 		gen := newGeneration(nil)
-		disconnected := true
+		var disconnected atomic.Bool
+		disconnected.Store(true)
 		expired := make(chan struct{}, 1)
-		gen.scheduleDisconnect(30*time.Millisecond, func() bool { return disconnected }, func() {
+		gen.scheduleDisconnect(30*time.Millisecond, func() bool { return disconnected.Load() }, func() {
 			expired <- struct{}{}
 		})
-		disconnected = false
+		disconnected.Store(false)
 		select {
 		case <-expired:
 			t.Fatal("recovered connection triggered reconnect")
