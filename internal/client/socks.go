@@ -148,11 +148,30 @@ func (c *Client) prepareTunnel(ctx context.Context, job connectJob) tunnelPrep {
 		// request for the full timeout while the tunnel is up.
 		session, sessionID, ready := c.sessionSnapshot()
 		if session != nil && !session.IsClosed() && sessionID != "" {
+			prep := c.openTunnel(session, job)
+			if prep.retry {
+				if !parked {
+					if !c.park() {
+						return tunnelPrep{reply: replyNetworkUnreachable(job.host)}
+					}
+					parked = true
+				}
+				// The session snapshot returned the generation channel under
+				// the same lock as its session pointer. It closes when the next
+				// session is installed, so a failed stale OpenStream waits for
+				// recovery rather than failing this HTTP/video request.
+				select {
+				case <-readyCtx.Done():
+					return tunnelPrep{reply: replyHostUnreachable(job.host)}
+				case <-ready:
+					continue
+				}
+			}
 			if parked {
 				parked = false
 				c.unpark()
 			}
-			return c.openTunnel(session, job)
+			return prep
 		}
 		if !parked {
 			if !c.park() {
