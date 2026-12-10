@@ -380,7 +380,7 @@ func TestSessionJoinsPublishesAndHearsTheRelay(t *testing.T) {
 	// the SFU asks for.
 	want := make([]string, 0, 3+receiveSlots)
 	want = append(want, "video sendrecv", "audio sendrecv", "audio recvonly")
-	for range receiveSlots {
+	for range clientReceiveSlots {
 		want = append(want, "video recvonly")
 	}
 	if got := mediaSections(offer); strings.Join(got, ", ") != strings.Join(want, ", ") {
@@ -597,3 +597,63 @@ func TestICENetworkTypes(t *testing.T) {
 		t.Fatalf("both = %v", got)
 	}
 }
+
+// The server transport serves multiple clients in one MTS Link room and
+// keeps all receive slots. Client transports are single-peer and use one
+// slot, avoiding an SFU subscription to every unrelated room participant.
+func TestServerSessionKeepsAllMTSLinkReceiveSlots(t *testing.T) {
+	sfu := newFakeSFU(t)
+	cfg := sfu.config()
+	cfg.ServerSide = true
+	s, _ := newPublishingSession(t, cfg)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := s.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	sfu.mu.Lock()
+	offer := sfu.offer
+	sfu.mu.Unlock()
+	got := mediaSections(offer)
+	received := 0
+	for _, section := range got {
+		if section == "video recvonly" {
+			received++
+		}
+	}
+	if received != serverReceiveSlots {
+		t.Fatalf("server receive slots = %d, want %d", received, serverReceiveSlots)
+	}
+}
+
+// A client has one authenticated remote peer, so it only needs one receive
+// slot even when other unrelated participants are present in the room.
+func TestClientSessionUsesOneMTSLinkReceiveSlot(t *testing.T) {
+	sfu := newFakeSFU(t)
+	cfg := sfu.config()
+	cfg.ServerSide = false
+	s, _ := newPublishingSession(t, cfg)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := s.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+
+	sfu.mu.Lock()
+	offer := sfu.offer
+	sfu.mu.Unlock()
+	got := mediaSections(offer)
+	received := 0
+	for _, section := range got {
+		if section == "video recvonly" {
+			received++
+		}
+	}
+	if received != clientReceiveSlots {
+		t.Fatalf("client receive slots = %d, want %d", received, clientReceiveSlots)
+	}
+}
+
