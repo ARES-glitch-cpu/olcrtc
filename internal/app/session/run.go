@@ -174,6 +174,9 @@ func runClient(
 		Liveness: liveness, Traffic: traffic,
 		UDPDisabled: cfg.UDPDisabled, UDPMaxFlows: cfg.UDPMaxFlows, Direct: direct,
 		MaxStreams: cfg.MaxStreams,
+		OnStreams: func(active, limit int) {
+			logger.Infof("streams: tcp active=%d limit=%d", active, limit)
+		},
 		EndOnEmptyRoom: cfg.EndOnEmptyRoom,
 	})
 	if err != nil {
