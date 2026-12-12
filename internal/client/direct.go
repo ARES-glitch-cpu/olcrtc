@@ -77,6 +77,13 @@ func (c *Client) classifyConnect(host string) (routeDecision, string) {
 // serveConnect is a CONNECT after its request has been read.
 func (c *Client) serveConnect(ctx context.Context, conn net.Conn, req socksRequest) {
 	job := connectJob{host: req.addr, port: req.port}
+	if c.streams != nil {
+		if !c.streams.acquire(ctx) {
+			job.fail(conn, replyNetworkUnreachable(job.host))
+			return
+		}
+		defer c.streams.release()
+	}
 	decision, reason := c.classifyConnect(req.addr)
 	switch decision {
 	case routeDirect:

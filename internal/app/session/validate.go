@@ -45,6 +45,7 @@ func Validate(cfg Config) error {
 		validateLifecycleConfig,
 		validateTrafficConfig,
 		validateUDPConfig,
+		validateMaxStreamsConfig,
 		validateModeConfig,
 	}
 	for _, check := range checks {
@@ -58,6 +59,13 @@ func Validate(cfg Config) error {
 func validateUDPConfig(cfg Config) error {
 	if cfg.UDPMaxFlows < 0 {
 		return ErrUDPMaxFlowsInvalid
+	}
+	return nil
+}
+
+func validateMaxStreamsConfig(cfg Config) error {
+	if cfg.MaxStreams < 0 || cfg.MaxStreams > 512 {
+		return ErrMaxStreamsInvalid
 	}
 	return nil
 }

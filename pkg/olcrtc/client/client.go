@@ -63,6 +63,9 @@ type HealthStatus = control.Status
 // HealthFunc is called when the control-stream health snapshot changes.
 type HealthFunc func(HealthStatus)
 
+// StreamStatsFunc reports active TCP CONNECT streams and the configured ceiling.
+type StreamStatsFunc func(active, limit int)
+
 // SessionOpenFunc is called each time a tunnel session is established - on the
 // initial connect and after every reconnect - with the server-assigned session
 // id. It runs on the connect path, and everything the client would do to
@@ -104,6 +107,10 @@ type Config struct {
 	TransportOptions TransportOptions
 	Liveness         LivenessConfig
 	Traffic          TrafficConfig
+	// MaxStreams caps concurrent TCP CONNECT streams; 0 keeps the historical 512-stream ceiling.
+	MaxStreams int
+	// OnStreams reports current TCP stream use; keep the callback fast and non-blocking.
+	OnStreams StreamStatsFunc
 	DeviceID         string
 	DeviceIDPath     string
 	Claims           map[string]any
@@ -188,6 +195,7 @@ func toClientConfig(cfg Config) internalclient.Config {
 		OnSessionOpen:  internalclient.SessionOpenFunc(cfg.OnSessionOpen),
 		EndOnEmptyRoom: cfg.EndOnEmptyRoom,
 		UDPDisabled:    cfg.UDPDisabled, UDPMaxFlows: cfg.UDPMaxFlows,
+		MaxStreams:     cfg.MaxStreams, OnStreams: internalclient.StreamStatsFunc(cfg.OnStreams),
 	}
 }
 

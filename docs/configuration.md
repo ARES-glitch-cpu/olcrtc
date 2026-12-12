@@ -79,6 +79,7 @@ Ready-made examples:
 | `udp.enabled` | opt in to the lossy SOCKS5 UDP ASSOCIATE relay (calls, games); off unless `true` |
 | `udp.disabled` | `true` wins over `enabled` |
 | `udp.max_flows` | concurrent UDP flows per side, default 1024 |
+| `streams.max_tcp` | maximum concurrent TCP CONNECT streams in the client; 0 keeps the historical limit of 512 |
 | `route.direct` | client only: rules for destinations dialed directly instead of through the tunnel - `domain:<name>`, `full:<name>`, an address or a CIDR prefix, one per entry; empty = everything through the tunnel |
 | `route.direct_file` | the same rules from a file, one per line, `#` comments allowed; read relative to the YAML file and appended to `route.direct` |
 | `gen.amount` | `gen` mode: how many rooms to create |

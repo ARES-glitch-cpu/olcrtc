@@ -173,6 +173,7 @@ func runClient(
 		URL: cfg.URL, Token: cfg.Token, ProviderToken: cfg.ProviderToken,
 		Liveness: liveness, Traffic: traffic,
 		UDPDisabled: cfg.UDPDisabled, UDPMaxFlows: cfg.UDPMaxFlows, Direct: direct,
+		MaxStreams: cfg.MaxStreams,
 		EndOnEmptyRoom: cfg.EndOnEmptyRoom,
 	})
 	if err != nil {

@@ -57,6 +57,7 @@ type Settings struct {
 	Lifecycle Lifecycle `yaml:"lifecycle"`
 	Traffic   Traffic   `yaml:"traffic"`
 	UDP       UDP       `yaml:"udp"`
+	Streams   Streams   `yaml:"streams"`
 	Route     Route     `yaml:"route"`
 	DTLS      DTLS      `yaml:"dtls"`
 }
@@ -242,6 +243,11 @@ type UDP struct {
 	Enabled  *bool `yaml:"enabled"`
 	Disabled *bool `yaml:"disabled"`
 	MaxFlows *int  `yaml:"max_flows"`
+}
+
+// Streams holds concurrency limits for the client.
+type Streams struct {
+	MaxTCP int `yaml:"max_tcp"`
 }
 
 // Route names the destinations a client dials directly instead of through
@@ -578,6 +584,7 @@ func ApplySettings(dst session.Config, s Settings) session.Config {
 	if s.UDP.MaxFlows != nil {
 		dst.UDPMaxFlows = *s.UDP.MaxFlows
 	}
+	dst.MaxStreams = overlay(dst.MaxStreams, s.Streams.MaxTCP)
 	if len(s.Route.Direct) > 0 {
 		dst.DirectRules = strings.Join(s.Route.Direct, "\n") + "\n"
 	}

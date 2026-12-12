@@ -28,6 +28,8 @@ func TestConfigMapping(t *testing.T) {
 		TransportOptions: options,
 		Liveness:         LivenessConfig{Interval: time.Second, Timeout: 2 * time.Second, Failures: 3},
 		Traffic:          TrafficConfig{MaxPayloadSize: 4096, MinDelay: time.Millisecond, MaxDelay: 2 * time.Millisecond},
+		MaxStreams:       192,
+		OnStreams:        func(int, int) {},
 		DeviceID:         "device", DeviceIDPath: "/tmp/device", Claims: claims,
 		OnHealth: func(HealthStatus) { healthCalled = true },
 	}
@@ -42,6 +44,7 @@ func TestConfigMapping(t *testing.T) {
 		got.Token != "engine-token" || got.ProviderToken != "provider-token" || got.KeyHex != "key" ||
 		got.LocalAddr != "127.0.0.1:1080" || got.SOCKSUser != "user" || got.SOCKSPass != "pass" ||
 		got.DNSServer != "dns" || got.Resolver != resolver || got.DeviceID != "device" ||
+		got.MaxStreams != 192 || got.OnStreams == nil ||
 		got.DeviceIDPath != "/tmp/device" || got.Claims["role"] != "client" {
 		t.Fatalf("scalar mapping = %#v", got)
 	}
