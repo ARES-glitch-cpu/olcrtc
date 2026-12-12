@@ -62,6 +62,7 @@ var (
 	ErrKeyRequired         = errors.New("key required (set crypto.key)")
 	ErrKeysServerOnly      = errors.New("crypto.keys is a server setting (set crypto.key for cnc)")
 	ErrUDPMaxFlowsInvalid  = errors.New("invalid udp max flows (set udp.max_flows to 0 or a positive number)")
+	ErrMaxStreamsInvalid   = errors.New("invalid TCP stream limit (set streams.max_tcp within 1..512, or 0 for the default)")
 	ErrDNSServerRequired   = errors.New("dns server required (set net.dns)")
 	ErrVideoWidthRequired  = errors.New("video width required for videochannel (set video.width)")
 	ErrVideoHeightRequired = errors.New("video height required for videochannel (set video.height)")
@@ -181,6 +182,8 @@ type Config struct {
 	// (0 means the default).
 	UDPDisabled bool
 	UDPMaxFlows int
+	// MaxStreams caps concurrent TCP CONNECT streams; 0 preserves the historical 512 limit.
+	MaxStreams int
 	// EndOnEmptyRoom ends a client run when a reconnect handshake finds the
 	// room empty, so a supervisor walking a room list moves on instead of
 	// waiting in a room whose server has gone. Not read from YAML: whoever

@@ -79,6 +79,7 @@ Ready-made examples:
 | `udp.enabled` | opt in to the lossy SOCKS5 UDP ASSOCIATE relay (calls, games); off unless `true` |
 | `udp.disabled` | `true` wins over `enabled` |
 | `udp.max_flows` | concurrent UDP flows per side, default 1024 |
+| `streams.max_tcp` | client maximum concurrent TCP CONNECT streams; 0 keeps the historical 512-stream ceiling |
 | `route.direct` | client only: rules for destinations dialed directly instead of through the tunnel - `domain:<name>`, `full:<name>`, an address or a CIDR prefix, one per entry; empty = everything through the tunnel |
 | `route.direct_file` | the same rules from a file, one per line, `#` comments allowed; read relative to the YAML file and appended to `route.direct` |
 | `gen.amount` | `gen` mode: how many rooms to create |
@@ -89,6 +90,17 @@ Ready-made examples:
 | `debug` | verbose logging |
 | `stats.listen` | loopback address serving `GET /stats` with per-key byte totals, e.g. `127.0.0.1:9464`; empty disables |
 | `access_log` | server only: a FIFO the server writes an access line to for every stream it opens and every new UDP destination of a session (see [Access lines](#access-lines)). Resolved relative to the YAML file; empty, the default, writes nothing |
+
+### Desktop corporate HTTP CONNECT proxy
+
+The desktop process reads `HTTPS_PROXY` and `HTTP_PROXY` (for example `http://proxy.example:8080`; use `https://` when the proxy itself requires TLS). Optional credentials are supplied separately through `OLCRTC_PROXY_USER` and `OLCRTC_PROXY_PASSWORD`; do not put credentials in the proxy URL or YAML file. HTTP requests, WebSockets and Jitsi ICE TCP dialing use the proxy. When a proxy is configured, Jitsi uses TCP4 relay-only ICE and keeps only TURN-over-TCP/TLS servers. The room must advertise a reachable TCP/TLS TURN server; otherwise connection fails rather than silently sending UDP directly.
+
+Example client tuning:
+
+```yaml
+streams:
+  max_tcp: 128
+```
 
 `crypto.key_file` is read relative to the YAML file. You cannot set `crypto.key` and `crypto.key_file` at the same time.
 

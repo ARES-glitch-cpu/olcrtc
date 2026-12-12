@@ -112,6 +112,7 @@ type Client struct {
 	sessMu        sync.RWMutex
 	reconnectMu   sync.Mutex
 	health        *runtime.HealthTracker
+	streams       *streamLimiter
 
 	// controlLastPong is independent corroboration for the transport's fast
 	// peer-restart heuristic, not a second session reconnect detector.
@@ -243,6 +244,10 @@ type Config struct {
 	ProviderToken    string
 	Liveness         control.Config
 	Traffic          transport.TrafficConfig
+	// MaxStreams caps concurrent TCP CONNECT streams; 0 keeps the historical 512-stream ceiling.
+	MaxStreams int
+	// OnStreams reports current TCP stream use. Keep the callback fast and non-blocking.
+	OnStreams StreamStatsFunc
 	DeviceID         string
 	DeviceIDPath     string
 	Claims           map[string]any
@@ -300,6 +305,7 @@ func RunWithAddress(ctx context.Context, cfg Config, onReady func(actualAddr str
 		keys: keys, deviceID: deviceID, claims: cfg.Claims, dnsServer: cfg.DNSServer,
 		socksUser: cfg.SOCKSUser, socksPass: cfg.SOCKSPass,
 		health: runtime.NewHealthTracker(cfg.OnHealth), sessionReady: make(chan struct{}),
+		streams: newStreamLimiter(cfg.MaxStreams, cfg.OnStreams),
 		udpFlows: make(map[uint64]clientUDPFlow), udpFlowIndex: make(map[clientUDPFlowKey]uint64),
 		udpDisabled: cfg.UDPDisabled, maxUDPFlows: normalizeMaxUDPFlows(cfg.UDPMaxFlows),
 		rules: cfg.Direct, dialer: protect.NewDialer(cfg.Resolver),

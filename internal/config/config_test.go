@@ -50,6 +50,8 @@ traffic:
   max_payload_size: 4096
   min_delay: 5ms
   max_delay: 30ms
+streams:
+  max_tcp: 192
 gen:
   amount: 3
 debug: true
@@ -105,6 +107,7 @@ func requireAppliedConfig(t *testing.T, got session.Config) {
 		TrafficMaxPayloadSize: 4096,
 		TrafficMinDelay:       "5ms",
 		TrafficMaxDelay:       "30ms",
+		MaxStreams:            192,
 		Amount:                3,
 		UDPDisabled:           true,
 	}
@@ -150,6 +153,7 @@ func TestApplyMapsEverySection(t *testing.T) {
 			Video:     Video{Width: 640, Height: 480, QRSize: 128, Codec: "tile", TileModule: 4, TileRS: 2},
 			SEI:       SEI{FPS: 15, BatchSize: 8, FragmentSize: 700, AckTimeoutMS: 1500},
 			Lifecycle: Lifecycle{MaxSessionDuration: "1h"},
+			Streams:   Streams{MaxTCP: 160},
 		},
 	})
 
@@ -170,6 +174,7 @@ func TestApplyMapsEverySection(t *testing.T) {
 		Video:              session.VideoConfig{Width: 640, Height: 480, QRSize: 128, Codec: "tile", TileModule: 4, TileRS: 2},
 		SEI:                session.SEIConfig{FPS: 15, BatchSize: 8, FragmentSize: 700, AckTimeoutMS: 1500},
 		MaxSessionDuration: "1h",
+		MaxStreams:         160,
 		UDPDisabled:        true,
 	}
 

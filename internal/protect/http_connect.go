@@ -84,6 +84,17 @@ func (d *ProxyDialer) dialHTTPConnect(network, target string) (net.Conn, error) 
 	return conn, nil
 }
 
+// ProxyEnvironmentConfigured reports whether an explicit HTTP(S) proxy is set.
+// Jitsi uses this to select TCP relay-only ICE before gathering candidates.
+func ProxyEnvironmentConfigured() bool {
+	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		if strings.TrimSpace(os.Getenv(key)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func iceProxyFromEnvironment() (*url.URL, error) {
 	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
 		value := strings.TrimSpace(os.Getenv(key))

@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	pioninterceptor "github.com/pion/interceptor"
@@ -131,12 +133,14 @@ func (s *Session) shouldRequestVideo() bool {
 // PionSession, and the options are built through pion.Options.
 func newSettingEngine(resolver protect.Lookup, pion engine.PionSession) (webrtc.SettingEngine, error) {
 	settings := webrtc.SettingEngine{}
+	proxyEnabled := protect.ProxyEnvironmentConfigured()
 	// ai-generated (net.ice_local_ip): the options go through the session's
 	// Pion().Options, which adds the DTLS profile and the local IP.
 	apply, err := engine.NewPionSettings(pion.Options(engine.PionSettingsOptions{
 		Resolver:         resolver,
 		LoggerFactory:    logger.NewPionLoggerFactory(),
-		IPv4Only:         true,
+		IPv4Only:         !proxyEnabled,
+		ProxyDialer:      proxyEnabled,
 		DisableMulticast: true,
 	}))
 	if err != nil {
@@ -145,7 +149,39 @@ func newSettingEngine(resolver protect.Lookup, pion engine.PionSession) (webrtc.
 	if apply != nil {
 		apply(&settings)
 	}
+	if proxyEnabled {
+		// A corporate HTTP proxy cannot carry UDP. Use only TCP ICE sockets;
+		// TURN-over-TCP/TLS candidates are dialed through HTTP CONNECT.
+		settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeTCP4})
+	}
 	return settings, nil
+}
+
+// tcpRelayICEServers removes STUN and UDP TURN URLs. With a corporate HTTP
+// CONNECT proxy, only TURN-over-TCP/TLS can provide a media path without a
+// direct UDP escape.
+func tcpRelayICEServers(in []webrtc.ICEServer) []webrtc.ICEServer {
+	out := make([]webrtc.ICEServer, 0, len(in))
+	for _, server := range in {
+		urls := make([]string, 0, len(server.URLs))
+		for _, raw := range server.URLs {
+			parsed, err := url.Parse(raw)
+			if err != nil {
+				continue
+			}
+			scheme := strings.ToLower(parsed.Scheme)
+			transport := strings.ToLower(parsed.Query().Get("transport"))
+			if (scheme == "turn" && transport == "tcp") ||
+				(scheme == "turns" && (transport == "" || transport == "tcp")) {
+				urls = append(urls, raw)
+			}
+		}
+		if len(urls) > 0 {
+			server.URLs = urls
+			out = append(out, server)
+		}
+	}
+	return out
 }
 
 // newConferenceAPI builds the conference PeerConnection API.
@@ -247,6 +283,14 @@ func (s *Session) newConferencePeerConnection(jSess *j.Session, att *attempt) (*
 	}
 	pcConfig := jSess.IceConfig()
 	pcConfig.ICEServers = engine.NormaliseICEServers(pcConfig.ICEServers)
+	if protect.ProxyEnvironmentConfigured() {
+		pcConfig.ICEServers = tcpRelayICEServers(pcConfig.ICEServers)
+		if len(pcConfig.ICEServers) == 0 {
+			return nil, fmt.Errorf("corporate HTTP proxy is enabled, but Jitsi supplied no TURN-over-TCP/TLS server; refusing direct ICE fallback")
+		}
+		pcConfig.ICETransportPolicy = webrtc.ICETransportPolicyRelay
+		logger.Infof("jitsi: corporate HTTP proxy enabled; ICE uses TCP4 relay-only through CONNECT")
+	}
 	pcConfig, att.host = s.iceConfig(pcConfig)
 	pcConfig.SDPSemantics = webrtc.SDPSemanticsPlanB
 	pc, err := api.NewPeerConnection(pcConfig)

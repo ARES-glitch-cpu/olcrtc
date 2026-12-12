@@ -142,3 +142,16 @@ func TestProxyFromEnvironmentUsesSeparateCredentials(t *testing.T) {
 		t.Fatalf("proxy credentials = %q:%q", user, gotPassword)
 	}
 }
+
+func TestProxyEnvironmentConfigured(t *testing.T) {
+	for _, key := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		t.Setenv(key, "")
+	}
+	if ProxyEnvironmentConfigured() {
+		t.Fatal("proxy reported configured when all proxy variables were empty")
+	}
+	t.Setenv("HTTPS_PROXY", "http://proxy.example:8080")
+	if !ProxyEnvironmentConfigured() {
+		t.Fatal("HTTPS_PROXY was not detected")
+	}
+}
