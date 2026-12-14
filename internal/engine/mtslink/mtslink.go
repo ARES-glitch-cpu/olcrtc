@@ -449,7 +449,90 @@ func (s *Session) Connect(ctx context.Context) error {
 		s.leave(ctx, client)
 		return err
 	}
+	go s.statsLoop(gen)
 	return nil
+}
+
+// statsLoop samples the selected ICE pair and the VP9 carrier RTP streams.
+// This is deliberately observational: reconnect policy is driven by the
+// end-to-end SOCKS probe and the existing KCP/control liveness loops.
+func (s *Session) statsLoop(gen *generation) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+
+	var lastVideoRxPackets uint64
+	var lastVideoRxAt time.Time
+	for {
+		select {
+		case <-gen.done:
+			return
+		case <-ticker.C:
+			if gen.isDone() {
+				return
+			}
+			report := gen.pc.GetStats()
+			candidates := make(map[string]webrtc.ICECandidateStats)
+			var selected *webrtc.ICECandidatePairStats
+			var txPackets, rxPackets, txBytes, rxBytes, lostPackets uint64
+
+			for _, raw := range report {
+				switch stat := raw.(type) {
+				case webrtc.ICECandidateStats:
+					candidates[stat.ID] = stat
+				case webrtc.ICECandidatePairStats:
+					if stat.Nominated && (selected == nil || stat.CurrentRoundTripTime > 0) {
+						copy := stat
+						selected = &copy
+					}
+				case webrtc.OutboundRTPStreamStats:
+					if stat.Kind == "video" {
+						txPackets += uint64(stat.PacketsSent)
+						txBytes += stat.BytesSent
+					}
+				case webrtc.InboundRTPStreamStats:
+					if stat.Kind == "video" {
+						rxPackets += uint64(stat.PacketsReceived)
+						rxBytes += stat.BytesReceived
+						if stat.PacketsLost > 0 {
+							lostPackets += uint64(stat.PacketsLost)
+						}
+				}
+				}
+			}
+
+			now := time.Now()
+			if rxPackets > lastVideoRxPackets {
+				lastVideoRxPackets = rxPackets
+				lastVideoRxAt = now
+			}
+			lastRxAgeMS := int64(-1)
+			if !lastVideoRxAt.IsZero() {
+				lastRxAgeMS = now.Sub(lastVideoRxAt).Milliseconds()
+			}
+			lossPct := 0.0
+			if rxPackets+lostPackets > 0 {
+				lossPct = float64(lostPackets) * 100 / float64(rxPackets+lostPackets)
+			}
+
+			if selected == nil {
+				logger.Infof("MTS_ICE_HEALTH pc_state=%s selected_pair=none video_tx_packets=%d video_rx_packets=%d",
+					gen.pc.ConnectionState(), txPackets, rxPackets)
+			} else {
+				local, remote := "?", "?"
+				if candidate, ok := candidates[selected.LocalCandidateID]; ok {
+					local = fmt.Sprintf("%s:%d/%s/%s", candidate.IP, candidate.Port, candidate.Protocol, candidate.CandidateType)
+				}
+				if candidate, ok := candidates[selected.RemoteCandidateID]; ok {
+					remote = fmt.Sprintf("%s:%d/%s/%s", candidate.IP, candidate.Port, candidate.Protocol, candidate.CandidateType)
+				}
+				logger.Infof("MTS_ICE_HEALTH pc_state=%s pair_state=%s rtt_ms=%.1f local=%s remote=%s pair_tx_packets=%d pair_rx_packets=%d pair_tx_bytes=%d pair_rx_bytes=%d",
+					gen.pc.ConnectionState(), selected.State, selected.CurrentRoundTripTime*1000,
+					local, remote, selected.PacketsSent, selected.PacketsReceived, selected.BytesSent, selected.BytesReceived)
+			}
+			logger.Infof("MTS_MEDIA_HEALTH video_tx_packets=%d video_rx_packets=%d video_tx_bytes=%d video_rx_bytes=%d video_lost=%d loss_pct=%.2f last_video_rx_age_ms=%d",
+				txPackets, rxPackets, txBytes, rxBytes, lostPackets, lossPct, lastRxAgeMS)
+		}
+	}
 }
 
 // watch wires a generation's peer connection to the session.

@@ -180,6 +180,7 @@ type streamTransport struct {
 	closed     atomic.Bool
 	writerUp   atomic.Bool
 	writerOnce sync.Once
+	statsOnce  sync.Once
 
 	frameInterval time.Duration
 	batchSize     int
@@ -373,7 +374,40 @@ func (p *streamTransport) Connect(ctx context.Context) error {
 		}
 	})
 
+	p.statsOnce.Do(func() { go p.statsLoop() })
 	return nil
+}
+
+// statsLoop reports independent KCP data/control-plane health. The data
+// plane is probed separately by the host through the channel's SOCKS port.
+func (p *streamTransport) statsLoop() {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.closeCh:
+			return
+		case <-ticker.C:
+			p.logKCPHealth("data", p.data)
+			p.logKCPHealth("control", p.control)
+		}
+	}
+}
+
+func (p *streamTransport) logKCPHealth(name string, plane *kcpPlane) {
+	rt := plane.get()
+	if rt == nil || rt.conn == nil || rt.sess == nil {
+		return
+	}
+	ackAgeMS := int64(-1)
+	if ack := rt.conn.lastAck.Load(); ack > 0 {
+		ackAgeMS = time.Duration(monoNow() - ack).Milliseconds()
+	}
+	logger.Infof("MTS_KCP_HEALTH plane=%s tx_queued_packets=%d rx_valid_packets=%d tx_queued_bytes=%d rx_valid_bytes=%d ack_age_ms=%d srtt_ms=%d rto_ms=%d queue=%d/%d ack_queue=%d dropped=%d corrupt=%d",
+		name, rt.conn.txPackets.Load(), rt.conn.rxPackets.Load(),
+		rt.conn.txBytes.Load(), rt.conn.rxBytes.Load(), ackAgeMS,
+		rt.sess.GetSRTT(), rt.sess.GetRTO(), len(plane.out), cap(plane.out),
+		len(plane.acks), rt.conn.dropped.Load(), rt.conn.corrupt.Load())
 }
 
 // Send transmits data on the bulk data plane.

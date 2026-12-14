@@ -72,7 +72,7 @@ func (r ControlRunner) tunedConfig() control.Config {
 		if r.OnPong != nil {
 			r.OnPong(health)
 		}
-		logger.Debugf("control alive %s rtt=%v seq=%d", r.fields(), health.RTT, health.Seq)
+		logger.Infof("MTS_CONTROL_PONG %s rtt_ms=%d seq=%d", r.fields(), health.RTT.Milliseconds(), health.Seq)
 		if onPong != nil {
 			onPong(health)
 		}

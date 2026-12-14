@@ -74,6 +74,10 @@ type kcpConn struct {
 	corrupt      atomic.Uint64
 	truncated    atomic.Uint64
 	lastWarnNano atomic.Int64
+	txPackets     atomic.Uint64
+	rxPackets     atomic.Uint64
+	txBytes       atomic.Uint64
+	rxBytes       atomic.Uint64
 
 	// lastAck is when the peer last answered a push or a window probe, on
 	// monoNow's clock. The data lane reads it to tell a dark path from a
@@ -194,6 +198,8 @@ func (c *kcpConn) deliver(payload []byte) {
 		c.corrupt.Add(1)
 		return
 	}
+	c.rxPackets.Add(1)
+	c.rxBytes.Add(uint64(len(body)))
 	if answers(body) { // ai-generated: issue #12
 		c.lastAck.Store(monoNow())
 	}
@@ -357,6 +363,8 @@ func (c *kcpConn) enqueue(p []byte) (int, error) {
 	if c.acks != nil && answers(p) && !pushes(p) { // ai-generated: issue #12
 		select {
 		case c.acks <- packet:
+			c.txPackets.Add(1)
+			c.txBytes.Add(uint64(len(p)))
 			return len(p), nil
 		default: // full: it waits with the data
 		}
@@ -379,6 +387,8 @@ func (c *kcpConn) enqueue(p []byte) (int, error) {
 
 	select {
 	case c.out <- packet:
+		c.txPackets.Add(1)
+		c.txBytes.Add(uint64(len(p)))
 		return len(p), nil
 	case <-c.closed:
 		packet.release()
