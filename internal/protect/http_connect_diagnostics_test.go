@@ -1,8 +1,8 @@
 package protect
 
 import (
+	"bufio"
 	"fmt"
-	"io"
 	"net"
 	"strings"
 	"testing"
@@ -31,14 +31,14 @@ func TestProxyDialerIncludesCorporateProxyDiagnosticsOnCONNECTRejection(t *testi
 		}
 		defer conn.Close()
 
-		reader := make([]byte, 4096)
+		reader := bufio.NewReader(conn)
 		for {
-			n, readErr := conn.Read(reader)
+			line, readErr := reader.ReadString('\n')
 			if readErr != nil {
 				serverErr <- readErr
 				return
 			}
-			if strings.Contains(string(reader[:n]), "\r\n\r\n") {
+			if line == "\r\n" {
 				break
 			}
 		}
@@ -61,7 +61,7 @@ func TestProxyDialerIncludesCorporateProxyDiagnosticsOnCONNECTRejection(t *testi
 	if dialErr == nil {
 		t.Fatal("Dial unexpectedly succeeded")
 	}
-	if err := <-serverErr; err != nil && err != io.EOF {
+	if err := <-serverErr; err != nil {
 		t.Fatalf("proxy test server: %v", err)
 	}
 
