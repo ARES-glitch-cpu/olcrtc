@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -74,8 +75,7 @@ func (d *ProxyDialer) dialHTTPConnect(network, target string) (net.Conn, error) 
 		return fail(fmt.Errorf("read HTTP CONNECT response: %w", err))
 	}
 	if resp.StatusCode != http.StatusOK {
-		_ = resp.Body.Close()
-		return fail(fmt.Errorf("%w: status %d", errProxyConnectRejected, resp.StatusCode))
+		return fail(proxyConnectRejectedError(resp, target, proxyAddress, proxyURL))
 	}
 	_ = conn.SetDeadline(time.Time{})
 	if reader.Buffered() > 0 {
@@ -141,4 +141,59 @@ func proxyFromEnvironment(req *http.Request) (*url.URL, error) {
 	copyURL := *proxyURL
 	copyURL.User = url.UserPassword(user, os.Getenv("OLCRTC_PROXY_PASSWORD"))
 	return &copyURL, nil
+}
+
+
+// proxyConnectRejectedError preserves bounded diagnostics returned by the
+// corporate proxy. It deliberately does not alter or disguise the CONNECT
+// request; the details are for identifying the proxy's policy decision.
+func proxyConnectRejectedError(resp *http.Response, target, proxyAddress string, proxyURL *url.URL) error {
+	details := make([]string, 0, 7)
+	for _, name := range []string{
+		"Server",
+		"Via",
+		"Proxy-Agent",
+		"X-Squid-Error",
+		"Proxy-Authenticate",
+	} {
+		if value := sanitizeProxyDiagnostic(resp.Header.Get(name), proxyURL); value != "" {
+			details = append(details, name+"="+value)
+		}
+	}
+	if resp.Body != nil {
+		if resp.ContentLength > 0 || len(resp.TransferEncoding) > 0 {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, defaultStatusBodyLimit))
+			if value := sanitizeProxyDiagnostic(string(body), proxyURL); value != "" {
+				details = append(details, "body="+value)
+			}
+		}
+		_ = resp.Body.Close()
+	}
+	message := fmt.Sprintf("target=%s proxy=%s status=%d", target, proxyAddress, resp.StatusCode)
+	if len(details) > 0 {
+		message += " (" + strings.Join(details, "; ") + ")"
+	}
+	return fmt.Errorf("%w: %s", errProxyConnectRejected, message)
+}
+
+func sanitizeProxyDiagnostic(value string, proxyURL *url.URL) string {
+	if proxyURL != nil && proxyURL.User != nil {
+		if user := proxyURL.User.Username(); user != "" {
+			value = strings.ReplaceAll(value, user, "[redacted]")
+		}
+		if password, ok := proxyURL.User.Password(); ok && password != "" {
+			value = strings.ReplaceAll(value, password, "[redacted]")
+		}
+	}
+	for _, secret := range []string{os.Getenv("OLCRTC_PROXY_USER"), os.Getenv("OLCRTC_PROXY_PASSWORD")} {
+		if secret != "" {
+			value = strings.ReplaceAll(value, secret, "[redacted]")
+		}
+	}
+	value = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(value)
+	value = strings.TrimSpace(value)
+	if len(value) > 512 {
+		value = value[:512] + "…"
+	}
+	return value
 }
